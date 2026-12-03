@@ -3,6 +3,7 @@
 | 버전 | 주소 | AI 대화 | 학습 기록 |
 |---|---|---|---|
 | 웹 (GitHub Pages) | https://doridori0150.github.io/nihongo/ | 각자 Anthropic API 키 | 브라우저 + (선택) GitHub Gist 동기화, 오프라인·홈 화면 추가 가능 |
+| Lite | https://doridori0150.github.io/nihongo/lite/ | 표현 말하기 + (선택) Anthropic API 역할극 | 이 브라우저에 별도 복습 기록 저장 |
 | claude.ai (Artifact) | https://claude.ai/artifact/JgmYPRXE1kdSmiCqGs15do | **내 Claude 계정 사용량** (API 키 불필요) | 내 Claude 계정에 자동 저장 |
 
 코드는 하나이고, claude.ai 안에서 열리면 자동으로 계정 연동 모드로 바뀝니다. claude.ai 버전은 비공개로 시작하니 다른 사람이 쓰려면 Artifact의 공유 메뉴에서 공유해야 하고, 기록을 계정에 저장하려면 그 사람에게 Contributor 이상 권한이 필요합니다(그 외에는 브라우저에만 저장).
@@ -60,7 +61,7 @@ node scripts/artifact-page.mjs <영문 경로>/nd-artifact
 - 단어·문법·문장·명대사: `content-src/vocab|grammar|phrases|quotes/*.json` (`_`로 시작하는 파일은 제외)
 - 검증: `npm run validate -- vocab content-src/vocab/새파일.json`
 - 단어 ID는 `단어+읽기`로 정해지므로, 기존 단어의 표기/읽기를 바꾸면 학습 기록은 새 항목으로 취급됩니다.
-- 번역 요청에서 학습 자료를 누적하는 절차와 기존 카드 보존 검사는 [AGENTS.md](AGENTS.md)에 있습니다.
+- 번역 요청에서 나온 새 자료는 Lite의 `content-src/lite/`에 누적합니다. [AGENTS.md](AGENTS.md)
 
 예문은 실제 작품의 대사가 아니라 말투를 참고한 창작 문장입니다. 명대사(`quotes`)만 출처를 밝혀 인용합니다.
 

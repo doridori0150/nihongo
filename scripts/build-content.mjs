@@ -4,16 +4,11 @@ import { mkdirSync, readdirSync, readFileSync, writeFileSync, existsSync, unlink
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseJText } from './jtext.mjs';
+import { hash, studyIds } from './content-ids.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const SRC = join(ROOT, 'content-src');
 const OUT = join(ROOT, 'public', 'data');
-
-function hash(s) {
-  let h = 2166136261;
-  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
-  return (h >>> 0).toString(36);
-}
 
 function readDir(dir) {
   const full = join(SRC, dir);
@@ -58,7 +53,7 @@ for (const { file, data } of readDir('vocab')) {
     if (!w.examples?.length || !w.examples.every((e, i) => jtextOk(e.jp, `${where} ex${i}`))) continue;
     if (!clozeOk(w.cloze, w.examples[w.cloze?.ex ?? 0]?.jp ?? '', where)) continue;
     seenWords.add(key);
-    words.push({ id: `w:${w.word}:${w.reading}`, ...w });
+    words.push({ id: studyIds.vocab(w), ...w });
   }
 }
 
@@ -76,7 +71,7 @@ for (const { file, data } of readDir('grammar')) {
     const cloze = (g.cloze ?? []).filter((c, i) => clozeOk(c, g.examples[c.ex]?.jp ?? '', `${where} cloze${i}`));
     if (!cloze.length) continue;
     seenGrammar.add(g.pattern);
-    grammar.push({ id: `g:${g.pattern}`, ...g, cloze });
+    grammar.push({ id: studyIds.grammar(g), ...g, cloze });
   }
 }
 
@@ -93,7 +88,7 @@ for (const { file, data } of readDir('phrases')) {
       continue;
     }
     seenPhrases.add(plain);
-    phrases.push({ id: `p:${ph.expression}:${hash(plain)}`, ...ph });
+    phrases.push({ id: studyIds.phrases(ph), ...ph });
   }
 }
 

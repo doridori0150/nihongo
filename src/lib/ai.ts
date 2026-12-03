@@ -5,8 +5,7 @@ import { z } from 'zod';
 import { getApiKey, MODEL } from './aiKey';
 import { type SampleError, getSample, inClaude } from './runtime';
 
-function client() {
-  const apiKey = getApiKey();
+function client(apiKey = getApiKey()) {
   if (!apiKey) throw new Error('설정에서 Anthropic API 키를 먼저 입력해 주세요.');
   return new Anthropic({ apiKey, dangerouslyAllowBrowser: true, maxRetries: 2 });
 }
@@ -70,9 +69,10 @@ async function call<S extends z.ZodType>(
   system: string,
   messages: Anthropic.Beta.BetaMessageParam[],
   effort: 'low' | 'medium',
+  apiKey?: string,
 ): Promise<{ data: z.infer<S>; content: Anthropic.Beta.BetaContentBlock[] }> {
   try {
-    const res = await client().beta.messages.parse({
+    const res = await client(apiKey).beta.messages.parse({
       model: MODEL,
       max_tokens: 16000,
       betas: ['server-side-fallback-2026-07-01'],
@@ -247,6 +247,7 @@ function roleplaySystem(s: RoleplaySetup) {
 export async function roleplayTurn(
   setup: RoleplaySetup,
   history: ChatTurn[],
+  apiKey?: string,
 ): Promise<{ turn: Turn; raw: Anthropic.Beta.BetaContentBlock[]; meta: string }> {
   // history[0] is the character's opening line; the conversation sent to Claude starts with a user turn.
   if (inClaude) {
@@ -278,7 +279,7 @@ ${TURN_FORMAT}
       messages.push({ role: 'assistant', content: h.raw ?? h.text });
     }
   });
-  const { data, content } = await call(TurnSchema, roleplaySystem(setup), messages, 'low');
+  const { data, content } = await call(TurnSchema, roleplaySystem(setup), messages, 'low', apiKey);
   return { turn: data, raw: content, meta: JSON.stringify(data) };
 }
 
