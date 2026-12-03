@@ -60,6 +60,7 @@ node scripts/artifact-page.mjs <영문 경로>/nd-artifact
 - 단어·문법·문장·명대사: `content-src/vocab|grammar|phrases|quotes/*.json` (`_`로 시작하는 파일은 제외)
 - 검증: `npm run validate -- vocab content-src/vocab/새파일.json`
 - 단어 ID는 `단어+읽기`로 정해지므로, 기존 단어의 표기/읽기를 바꾸면 학습 기록은 새 항목으로 취급됩니다.
+- 번역 요청에서 학습 자료를 누적하는 절차와 기존 카드 보존 검사는 [AGENTS.md](AGENTS.md)에 있습니다.
 
 예문은 실제 작품의 대사가 아니라 말투를 참고한 창작 문장입니다. 명대사(`quotes`)만 출처를 밝혀 인용합니다.
 
