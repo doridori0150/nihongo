@@ -98,6 +98,12 @@ summary { color: var(--green); font-size: .86rem; font-weight: 650; }
 .quiz-results { display: grid; gap: 12px; padding-left: 24px; }
 .quiz-results li { border-bottom: 1px solid var(--line); padding: 0 0 12px 4px; }
 .quiz-results li p { margin-block: 4px 0; }
+a.button { display: inline-block; text-decoration: none; }
+.review-actions { margin-top: 0; }
+.wrong-note { display: grid; gap: 12px; }
+.wrong-note details { margin-top: 12px; }
+.wrong-answers { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin-bottom: 0; }
+.wrong-answers dd { margin: 0; font-weight: 650; }
 
 @media (max-width: 820px) {
   .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }

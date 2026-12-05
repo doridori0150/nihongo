@@ -4,7 +4,9 @@ import { isGrammar, isPhrase, isWord, itemMeaning, itemTitle, type Grammar, type
 import { addDays, formatKo, relativeKo, today } from '../lib/date';
 import { plain } from '../lib/jtext';
 import { Conversation } from './Conversation';
-import { Quiz } from './Quiz';
+import { Quiz, WrongNote } from './Quiz';
+import { addWrongAnswer, readWrongAnswers, wrongAnswersKey } from './wrongAnswers';
+import type { QuizQuestion } from '../lib/quiz';
 
 type Card = (Word | Grammar | Phrase) & { added: string };
 type Category = 'vocab' | 'grammar' | 'phrases';
@@ -14,7 +16,7 @@ type Catalog = {
   phrases: (Phrase & { added: string })[];
   roleplays: Roleplay[];
 };
-type Tab = Category | 'quiz' | 'review' | 'talk';
+type Tab = Category | 'quiz' | 'review' | 'talk' | 'wrong';
 type Schedule = Record<string, { due: string; stage: number }>;
 
 const tabs: { id: Tab; label: string }[] = [
@@ -29,6 +31,7 @@ const storageKey = 'nd.lite.review.v1';
 const intervals = [1, 3, 7, 14, 28, 60];
 
 function currentTab(): Tab {
+  if (location.hash === '#wrong') return 'wrong';
   return tabs.find(({ id }) => `#${id}` === location.hash)?.id ?? 'vocab';
 }
 
@@ -126,7 +129,9 @@ function Review({ cards, schedule, onToggle, onRate }: { cards: Card[]; schedule
   return (
     <>
       <div className="section-head"><div><h1>복습</h1><p>오늘 {due.length}개 · 담은 카드 {saved.length}개</p></div>
-        {next && <button type="button" className="button primary" onClick={() => setPractice(!practice)}>{practice ? '카드 목록' : '오늘 복습하기'}</button>}
+        <div className="actions review-actions"><a className="button" href="#wrong">오답 노트</a>
+          {next && <button type="button" className="button primary" onClick={() => setPractice(!practice)}>{practice ? '카드 목록' : '오늘 복습하기'}</button>}
+        </div>
       </div>
       {!saved.length && <div className="empty">단어·문법·표현에서 ‘복습 담기’를 누르면 여기에 모입니다.</div>}
       {practice && next && <Flashcard key={next.id} card={next} onRate={remembered => onRate(next.id, remembered)} />}
@@ -147,6 +152,8 @@ export function App() {
   const [loadError, setLoadError] = useState('');
   const [storageError, setStorageError] = useState(false);
   const [schedule, setSchedule] = useState(readSchedule);
+  const [wrongAnswers, setWrongAnswers] = useState(readWrongAnswers);
+  const [wrongSaveError, setWrongSaveError] = useState(false);
   const [retry, setRetry] = useState(0);
 
   useEffect(() => {
@@ -162,7 +169,10 @@ export function App() {
 
   useEffect(() => {
     const navigate = () => { setTab(currentTab()); window.scrollTo(0, 0); };
-    const sync = (event: StorageEvent) => { if (event.key === storageKey) setSchedule(readSchedule()); };
+    const sync = (event: StorageEvent) => {
+      if (event.key === storageKey) setSchedule(readSchedule());
+      if (event.key === wrongAnswersKey) setWrongAnswers(readWrongAnswers());
+    };
     window.addEventListener('hashchange', navigate);
     window.addEventListener('storage', sync);
     return () => { window.removeEventListener('hashchange', navigate); window.removeEventListener('storage', sync); };
@@ -190,18 +200,31 @@ export function App() {
     save({ ...schedule, [id]: { stage, due: addDays(today(), intervals[stage]) } });
   }
 
+  function recordWrong(question: QuizQuestion, selected: number) {
+    const next = addWrongAnswer(wrongSaveError ? wrongAnswers : readWrongAnswers(), question, selected);
+    setWrongAnswers(next);
+    try {
+      localStorage.setItem(wrongAnswersKey, JSON.stringify(next));
+      setWrongSaveError(false);
+    } catch {
+      setWrongSaveError(true);
+    }
+  }
+
   return <>
     <header className="site-header">
       <div className="frame">
         <a href="#vocab" className="brand"><span lang="ja">にほんご</span> Daily <span className="lite">Lite</span></a>
-        <nav aria-label="학습 메뉴">{tabs.map(item => <a key={item.id} href={`#${item.id}`} aria-current={item.id === tab ? 'page' : undefined}>{item.label}</a>)}</nav>
+        <nav aria-label="학습 메뉴">{tabs.map(item => <a key={item.id} href={`#${item.id}`} aria-current={item.id === (tab === 'wrong' ? 'review' : tab) ? 'page' : undefined}>{item.label}</a>)}</nav>
       </div>
     </header>
     <main className="frame">
       {storageError && <div className="notice" role="alert">브라우저 저장소에 복습 기록을 저장할 수 없습니다.</div>}
-      {loadError ? <div className="empty" role="alert">자료를 불러오지 못했습니다. ({loadError}) <button type="button" className="button" onClick={() => { setLoadError(''); setRetry(retry + 1); }}>다시 시도</button></div>
+      {wrongSaveError && <div className="notice" role="alert">오답을 브라우저에 저장할 수 없어 이 탭을 닫으면 새 기록이 사라집니다.</div>}
+      {tab === 'wrong' ? <WrongNote entries={wrongAnswers} />
+        : loadError ? <div className="empty" role="alert">자료를 불러오지 못했습니다. ({loadError}) <button type="button" className="button" onClick={() => { setLoadError(''); setRetry(retry + 1); }}>다시 시도</button></div>
         : !catalog ? <p className="empty" role="status">학습 자료 불러오는 중…</p>
-        : tab === 'quiz' ? <Quiz catalog={catalog} />
+        : tab === 'quiz' ? <Quiz catalog={catalog} onWrong={recordWrong} />
         : tab === 'review' ? <Review cards={[...catalog.vocab, ...catalog.grammar, ...catalog.phrases]} schedule={schedule} onToggle={toggle} onRate={rate} />
         : tab === 'talk' ? <Conversation phrases={catalog.phrases} roleplays={catalog.roleplays} />
         : <Listing key={tab} tab={tab} cards={catalog[tab]} schedule={schedule} onToggle={toggle} />}

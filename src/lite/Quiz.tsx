@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import { Tokens, WordRuby } from '../components/JP';
 import { plain, splitAtRange } from '../lib/jtext';
 import { answerText, buildStudyQuiz, type QuizQuestion } from '../lib/quiz';
+import type { WrongAnswer } from './wrongAnswers';
 
 const category = (id: string) => id.startsWith('w:') ? '단어' : id.startsWith('g:') ? '문법' : '표현';
 
@@ -22,24 +23,33 @@ function QuestionText({ question, answered }: { question: QuizQuestion; answered
   </>;
 }
 
-export function Quiz({ catalog }: { catalog: Parameters<typeof buildStudyQuiz>[0] }) {
+export function Quiz({ catalog, onWrong }: { catalog: Parameters<typeof buildStudyQuiz>[0]; onWrong: (question: QuizQuestion, selected: number) => void }) {
   const [questions, setQuestions] = useState(() => buildStudyQuiz(catalog));
   const [answers, setAnswers] = useState<number[]>([]);
   const [index, setIndex] = useState(0);
   const heading = useRef<HTMLHeadingElement>(null);
+  const lastAnswered = useRef(-1);
   const question = questions[index];
   const selected = answers[index];
   const score = questions.reduce((total, item, i) => total + Number(item.answer === answers[i]), 0);
 
   function restart() {
+    lastAnswered.current = -1;
     setQuestions(buildStudyQuiz(catalog));
     setAnswers([]);
     setIndex(0);
     heading.current?.focus();
   }
 
+  function pick(selected: number) {
+    if (!question || lastAnswered.current === index) return;
+    lastAnswered.current = index;
+    setAnswers(current => [...current, selected]);
+    if (selected !== question.answer) onWrong(question, selected);
+  }
+
   return <>
-    <div className="section-head"><div><h1 ref={heading} tabIndex={-1}>퀴즈</h1>{question && <p aria-live="polite">{index + 1} / {questions.length}문제</p>}</div></div>
+    <div className="section-head"><div><h1 ref={heading} tabIndex={-1}>퀴즈</h1>{question && <p aria-live="polite">{index + 1} / {questions.length}문제</p>}</div><a className="button" href="#wrong">오답 노트</a></div>
     {question ? <section className="practice-panel" aria-labelledby="quiz-question">
       <div className="scene-text">{category(question.itemId)}</div>
       <h2 id="quiz-question">{question.title}</h2>
@@ -49,7 +59,7 @@ export function Quiz({ catalog }: { catalog: Parameters<typeof buildStudyQuiz>[0
           const text = typeof option === 'string' ? option : option.text;
           const status = selected === undefined ? undefined : i === question.answer ? 'correct' : i === selected ? 'wrong' : undefined;
           return <button type="button" className="button quiz-option" key={i} data-result={status} lang={typeof option === 'string' || option.jp ? 'ja' : 'ko'}
-            aria-disabled={selected !== undefined} onClick={() => setAnswers(current => current.length === index ? [...current, i] : current)}>{i + 1}. {text}</button>;
+            aria-disabled={selected !== undefined} onClick={() => pick(i)}>{i + 1}. {text}</button>;
         })}
       </div>
       {selected !== undefined && <div className="quiz-feedback">
@@ -67,5 +77,27 @@ export function Quiz({ catalog }: { catalog: Parameters<typeof buildStudyQuiz>[0
         </li>)}</ol>
       </>}
     </section>}
+  </>;
+}
+
+export function WrongNote({ entries }: { entries: WrongAnswer[] }) {
+  return <>
+    <div className="section-head"><div><h1>오답 노트</h1><p>틀린 문제 {entries.length}개</p></div><a className="button" href="#review">복습으로 돌아가기</a></div>
+    {entries.length === 0 ? <p className="empty">퀴즈에서 틀린 문제가 여기에 자동으로 저장됩니다.</p> : (
+      <div className="wrong-note">{entries.map(({ key, question, chosen, count, lastAt }) => (
+        <article className="practice-panel" key={key}>
+          <div className="scene-text">{category(question.itemId)} · {count}회 틀림 · {new Date(lastAt).toLocaleDateString('ko-KR')}</div>
+          <h2>{question.title}</h2>
+          <QuestionText question={question} answered={false} />
+          <details>
+            <summary>내 답과 정답 보기</summary>
+            <dl className="wrong-answers">
+              <dt>최근에 고른 답</dt><dd lang={question.kind === 'cloze' ? 'ja' : 'ko'}>{chosen}</dd>
+              <dt>정답</dt><dd lang={question.kind === 'cloze' ? 'ja' : 'ko'}>{answerText(question)}</dd>
+            </dl>
+          </details>
+        </article>
+      ))}</div>
+    )}
   </>;
 }
