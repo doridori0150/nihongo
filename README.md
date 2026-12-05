@@ -3,7 +3,7 @@
 | 버전 | 주소 | AI 대화 | 학습 기록 |
 |---|---|---|---|
 | 웹 (GitHub Pages) | https://doridori0150.github.io/nihongo/ | 각자 Anthropic API 키 | 브라우저 + (선택) GitHub Gist 동기화, 오프라인·홈 화면 추가 가능 |
-| Lite | https://doridori0150.github.io/nihongo/lite/ | 표현 말하기 + (선택) Anthropic API 역할극 | 이 브라우저에 별도 복습 기록 저장 |
+| Lite | https://doridori0150.github.io/nihongo/lite/ | 표현 말하기 + (선택) Anthropic API 역할극 | 브라우저에 별도 저장, 선택적으로 Secret Gist 동기화 |
 | claude.ai (Artifact) | https://claude.ai/artifact/JgmYPRXE1kdSmiCqGs15do | **내 Claude 계정 사용량** (API 키 불필요) | 내 Claude 계정에 자동 저장 |
 
 코드는 하나이고, claude.ai 안에서 열리면 자동으로 계정 연동 모드로 바뀝니다. claude.ai 버전은 비공개로 시작하니 다른 사람이 쓰려면 Artifact의 공유 메뉴에서 공유해야 하고, 기록을 계정에 저장하려면 그 사람에게 Contributor 이상 권한이 필요합니다(그 외에는 브라우저에만 저장).
@@ -55,6 +55,12 @@ node scripts/artifact-page.mjs <영문 경로>/nd-artifact
 출력된 `artifact.html`과 `assets/`·`data/`(스토리 포함)·`bg/`·`sprites/`·`characters/`·`key/` 파일들을 Claude Code의 Artifact 도구로 같은 URL에 게시합니다 (capabilities: `sample`, `db`, `user`).
 
 ## 콘텐츠 추가·수정
+
+### Lite 최신화와 번역 등록
+
+- 웹의 **최신화하기**는 배포된 학습 자료를 다시 받습니다. 복습 카드와 오답 노트도 기기 간에 이어서 보려면 **기기 간 동기화 연결**에서 같은 GitHub 계정의 `gist` 권한 토큰을 각 기기에 등록하세요. 첫 기기에서 연결을 완료한 뒤 다른 기기를 연결하면 같은 Secret Gist를 찾습니다. 학습을 마친 기기에서 최신화한 다음, 이어서 쓸 기기에서도 최신화하세요.
+- 새 PC의 Codex에서 이 저장소를 클론하거나 pull한 뒤 프로젝트로 열면 `daily-nihongo-lite` 스킬을 발견합니다. 일본어 번역 요청에 자동 선택될 수 있고, `$daily-nihongo-lite`를 지정해 바로 호출할 수도 있습니다. 해당 PC의 Codex에도 저장소 쓰기 권한이 필요합니다. [스킬 파일](.agents/skills/daily-nihongo-lite/SKILL.md)
+- 다른 Codex 프로젝트에서도 등록을 요청하려면 `$skill-installer`에 `https://github.com/doridori0150/nihongo/tree/main/.agents/skills/daily-nihongo-lite` 설치를 요청한 뒤 번역 요청에 `Daily Nihongo Lite에 추가`를 붙이세요.
 
 콘텐츠는 `content-src/`의 JSON이고, 빌드할 때 `public/data/`로 묶입니다. 일본어는 `漢字{かんじ}` 후리가나 표기, `|`로 청크 구분 ([content-src/SPEC.md](content-src/SPEC.md)).
 

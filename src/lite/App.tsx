@@ -1,12 +1,13 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { JP, Speak, WordRuby } from '../components/JP';
 import { isGrammar, isPhrase, isWord, itemMeaning, itemTitle, type Grammar, type Phrase, type Roleplay, type Word } from '../lib/content';
 import { addDays, formatKo, relativeKo, today } from '../lib/date';
 import { plain } from '../lib/jtext';
 import { Conversation } from './Conversation';
 import { Quiz, WrongNote } from './Quiz';
-import { addWrongAnswer, readWrongAnswers, wrongAnswersKey } from './wrongAnswers';
 import type { QuizQuestion } from '../lib/quiz';
+import { progressKey, readProgress, studyRecords, updateReview, updateWrong, type Progress, type Schedule } from './progress';
+import { readToken, syncGist, tokenKey } from './gistSync';
 
 type Card = (Word | Grammar | Phrase) & { added: string };
 type Category = 'vocab' | 'grammar' | 'phrases';
@@ -17,7 +18,6 @@ type Catalog = {
   roleplays: Roleplay[];
 };
 type Tab = Category | 'quiz' | 'review' | 'talk' | 'wrong';
-type Schedule = Record<string, { due: string; stage: number }>;
 
 const tabs: { id: Tab; label: string }[] = [
   { id: 'vocab', label: '단어' },
@@ -27,7 +27,6 @@ const tabs: { id: Tab; label: string }[] = [
   { id: 'review', label: '복습' },
   { id: 'talk', label: '회화' },
 ];
-const storageKey = 'nd.lite.review.v1';
 const intervals = [1, 3, 7, 14, 28, 60];
 
 function currentTab(): Tab {
@@ -35,13 +34,10 @@ function currentTab(): Tab {
   return tabs.find(({ id }) => `#${id}` === location.hash)?.id ?? 'vocab';
 }
 
-function readSchedule(): Schedule {
-  try {
-    const value = JSON.parse(localStorage.getItem(storageKey) ?? '{}') as Schedule | null;
-    return value && !Array.isArray(value) && typeof value === 'object' ? value : {};
-  } catch {
-    return {};
-  }
+async function loadCatalog(signal?: AbortSignal): Promise<Catalog> {
+  const response = await fetch('./catalog.json', { signal: signal ?? AbortSignal.timeout(15000), cache: 'no-store' });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response.json() as Promise<Catalog>;
 }
 
 function title(card: Card) {
@@ -151,37 +147,47 @@ export function App() {
   const [catalog, setCatalog] = useState<Catalog>();
   const [loadError, setLoadError] = useState('');
   const [storageError, setStorageError] = useState(false);
-  const [schedule, setSchedule] = useState(readSchedule);
-  const [wrongAnswers, setWrongAnswers] = useState(readWrongAnswers);
-  const [wrongSaveError, setWrongSaveError] = useState(false);
-  const [retry, setRetry] = useState(0);
+  const [progress, setProgress] = useState(readProgress);
+  const currentProgress = useRef(progress);
+  const [token, setToken] = useState(readToken);
+  const [tokenDraft, setTokenDraft] = useState('');
+  const [updating, setUpdating] = useState(false);
+  const activeUpdate = useRef(false);
+  const [updateMessage, setUpdateMessage] = useState('');
+  const { schedule, wrongAnswers } = studyRecords(progress);
 
   useEffect(() => {
     const controller = new AbortController();
-    fetch('./catalog.json', { signal: controller.signal }).then(response => {
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      return response.json() as Promise<Catalog>;
-    }).then(setCatalog).catch(error => {
+    loadCatalog(controller.signal).then(setCatalog).catch(error => {
       if (!controller.signal.aborted) setLoadError(error instanceof Error ? error.message : String(error));
     });
     return () => controller.abort();
-  }, [retry]);
+  }, []);
 
   useEffect(() => {
     const navigate = () => { setTab(currentTab()); window.scrollTo(0, 0); };
     const sync = (event: StorageEvent) => {
-      if (event.key === storageKey) setSchedule(readSchedule());
-      if (event.key === wrongAnswersKey) setWrongAnswers(readWrongAnswers());
+      if (event.key === progressKey) {
+        currentProgress.current = readProgress();
+        setProgress(currentProgress.current);
+      }
+      if (event.key === tokenKey) setToken(readToken());
     };
     window.addEventListener('hashchange', navigate);
     window.addEventListener('storage', sync);
     return () => { window.removeEventListener('hashchange', navigate); window.removeEventListener('storage', sync); };
   }, []);
 
-  function save(next: Schedule) {
-    setSchedule(next);
+  function save(change: (current: Progress) => Progress) {
+    let latest = currentProgress.current;
     try {
-      localStorage.setItem(storageKey, JSON.stringify(next));
+      if (!storageError && localStorage.getItem(progressKey)) latest = readProgress();
+    } catch { /* Keep the in-memory copy. */ }
+    const next = change(latest);
+    currentProgress.current = next;
+    setProgress(next);
+    try {
+      localStorage.setItem(progressKey, JSON.stringify(next));
       setStorageError(false);
     } catch {
       setStorageError(true);
@@ -189,26 +195,53 @@ export function App() {
   }
 
   function toggle(id: string) {
-    const next = { ...schedule };
-    if (next[id]) delete next[id];
-    else next[id] = { stage: -1, due: today() };
-    save(next);
+    save(current => updateReview(current, id, studyRecords(current).schedule[id] ? null : { stage: -1, due: today() }));
   }
 
   function rate(id: string, remembered: boolean) {
     const stage = remembered ? Math.min(schedule[id].stage + 1, intervals.length - 1) : 0;
-    save({ ...schedule, [id]: { stage, due: addDays(today(), intervals[stage]) } });
+    save(current => updateReview(current, id, { stage, due: addDays(today(), intervals[stage]) }));
   }
 
   function recordWrong(question: QuizQuestion, selected: number) {
-    const next = addWrongAnswer(wrongSaveError ? wrongAnswers : readWrongAnswers(), question, selected);
-    setWrongAnswers(next);
+    save(current => updateWrong(current, question, selected));
+  }
+
+  async function refresh(connection = token) {
+    if (activeUpdate.current) return;
+    activeUpdate.current = true;
+    setUpdating(true);
+    setUpdateMessage('');
+    if (connection) save(current => current);
+    const synchronize = async () => {
+      const peers = await syncGist(connection, () => currentProgress.current);
+      save(current => ({ ...current, peers }));
+    };
     try {
-      localStorage.setItem(wrongAnswersKey, JSON.stringify(next));
-      setWrongSaveError(false);
-    } catch {
-      setWrongSaveError(true);
+      const [data, synced] = await Promise.allSettled([
+        loadCatalog(),
+        connection ? (navigator.locks ? navigator.locks.request('nihongo-lite-sync', synchronize) : synchronize()) : Promise.resolve(),
+      ]);
+      if (data.status === 'fulfilled') { setCatalog(data.value); setLoadError(''); }
+      setUpdateMessage([
+        data.status === 'fulfilled' ? '최신 학습 자료를 받았습니다.' : '최신 학습 자료를 받지 못했습니다.',
+        synced.status === 'rejected' ? (synced.reason instanceof Error ? synced.reason.message : '학습 기록을 동기화하지 못했습니다.')
+          : connection ? '복습·오답 기록을 동기화했습니다.' : '기기 간 동기화는 GitHub 연결 후 사용할 수 있습니다.',
+      ].join(' '));
+    } finally {
+      activeUpdate.current = false;
+      setUpdating(false);
     }
+  }
+
+  function connect() {
+    const next = tokenDraft.trim();
+    if (!next) return;
+    try { localStorage.setItem(tokenKey, next); }
+    catch { setUpdateMessage('토큰을 브라우저에 저장할 수 없습니다.'); return; }
+    setToken(next);
+    setTokenDraft('');
+    void refresh(next);
   }
 
   return <>
@@ -216,13 +249,24 @@ export function App() {
       <div className="frame">
         <a href="#vocab" className="brand"><span lang="ja">にほんご</span> Daily <span className="lite">Lite</span></a>
         <nav aria-label="학습 메뉴">{tabs.map(item => <a key={item.id} href={`#${item.id}`} aria-current={item.id === (tab === 'wrong' ? 'review' : tab) ? 'page' : undefined}>{item.label}</a>)}</nav>
+        <button type="button" className="button refresh-button" disabled={updating} onClick={() => void refresh()}>{updating ? '최신화 중…' : '최신화하기'}</button>
       </div>
     </header>
     <main className="frame">
-      {storageError && <div className="notice" role="alert">브라우저 저장소에 복습 기록을 저장할 수 없습니다.</div>}
-      {wrongSaveError && <div className="notice" role="alert">오답을 브라우저에 저장할 수 없어 이 탭을 닫으면 새 기록이 사라집니다.</div>}
+      <details className="sync-settings">
+        <summary>{token ? '기기 간 동기화 설정 · 토큰 등록됨' : '기기 간 동기화 연결'}</summary>
+        <p>각 기기에서 같은 GitHub 계정의 Gist 권한 토큰을 등록하세요. 최신화할 때 복습·오답 기록을 Secret Gist로 주고받습니다. Gist 주소를 아는 사람은 기록을 읽을 수 있습니다.</p>
+        <p><a href="https://github.com/settings/tokens/new?scopes=gist&description=Daily%20Nihongo%20Lite" target="_blank" rel="noreferrer">GitHub에서 Gist 토큰 만들기</a></p>
+        <form onSubmit={event => { event.preventDefault(); connect(); }}>
+          <label htmlFor="lite-gist-token">GitHub 토큰 (gist 권한)</label>
+          <input id="lite-gist-token" type="password" autoComplete="off" value={tokenDraft} onChange={event => setTokenDraft(event.target.value)} />
+          <button type="submit" className="button" disabled={!tokenDraft.trim() || updating}>{token ? '토큰 바꾸기' : '연결하고 최신화'}</button>
+        </form>
+      </details>
+      {updateMessage && <p className="sync-status" role="status">{updateMessage}</p>}
+      {storageError && <div className="notice" role="alert">브라우저에 새 복습·오답 기록을 저장할 수 없습니다.</div>}
       {tab === 'wrong' ? <WrongNote entries={wrongAnswers} />
-        : loadError ? <div className="empty" role="alert">자료를 불러오지 못했습니다. ({loadError}) <button type="button" className="button" onClick={() => { setLoadError(''); setRetry(retry + 1); }}>다시 시도</button></div>
+        : loadError ? <div className="empty" role="alert">자료를 불러오지 못했습니다. ({loadError}) <button type="button" className="button" onClick={() => void refresh()} disabled={updating}>다시 시도</button></div>
         : !catalog ? <p className="empty" role="status">학습 자료 불러오는 중…</p>
         : tab === 'quiz' ? <Quiz catalog={catalog} onWrong={recordWrong} />
         : tab === 'review' ? <Review cards={[...catalog.vocab, ...catalog.grammar, ...catalog.phrases]} schedule={schedule} onToggle={toggle} onRate={rate} />
