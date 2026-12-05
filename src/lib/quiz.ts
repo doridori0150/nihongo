@@ -36,6 +36,7 @@ export type Exercise =
   | { kind: 'assemble'; itemId: string; title: string; jp: string; ko: string; tiles: string[]; answer: string };
 
 export type Graded = Exclude<Exercise, { kind: 'intro' }>;
+export type QuizQuestion = Extract<Graded, { kind: 'choice' | 'cloze' }>;
 
 // ───────── helpers ─────────
 
@@ -104,7 +105,7 @@ function samePos(w: Word, pool: Word[]) {
   return pool.filter((x) => x.id !== w.id && x.pos === w.pos);
 }
 
-function wordMeaning(w: Word, pool: Word[]): Graded {
+function wordMeaning(w: Word, pool: Word[]): QuizQuestion {
   const wrong = distinct(
     samePos(w, pool).map((x) => x.meaning),
     pool.map((x) => x.meaning),
@@ -149,7 +150,7 @@ function wordReading(w: Word, pool: Word[]): Graded {
   };
 }
 
-function clozeOf(itemId: string, ex: Example, target: string, distractors: string[], title = '빈칸에 들어갈 말은?'): Graded {
+function clozeOf(itemId: string, ex: Example, target: string, distractors: string[], title = '빈칸에 들어갈 말은?'): QuizQuestion {
   const opts = shuffle([target, ...distractors]);
   return { kind: 'cloze', itemId, title, jp: ex.jp, target, ko: ex.ko, options: opts, answer: opts.indexOf(target) };
 }
@@ -218,7 +219,7 @@ function grammarMeaning(g: Grammar, pool: Grammar[]): Graded {
   };
 }
 
-function grammarCloze(g: Grammar, i: number): Graded {
+function grammarCloze(g: Grammar, i: number): QuizQuestion {
   const cz = g.cloze[i % g.cloze.length];
   return clozeOf(g.id, g.examples[cz.ex] ?? g.examples[0], cz.target, cz.distractors, '알맞은 문법을 고르세요');
 }
@@ -239,7 +240,7 @@ function phraseMeaning(ph: Phrase, pool: Phrase[]): Graded {
   };
 }
 
-function phraseCloze(ph: Phrase): Graded {
+function phraseCloze(ph: Phrase): QuizQuestion {
   return clozeOf(ph.id, { jp: ph.jp, ko: ph.ko, src: ph.src, scene: ph.scene }, ph.cloze.target, ph.cloze.distractors);
 }
 
@@ -337,6 +338,18 @@ export function reviewExercise(it: Item, c: Content): Graded {
 
 export function buildReview(items: Item[], c: Content): Exercise[] {
   return shuffle(items).map((it) => reviewExercise(it, c));
+}
+
+/** Ten Lite questions: sample each category first, then fill from the remaining cards. */
+export function buildStudyQuiz({ vocab, grammar, phrases }: { vocab: Word[]; grammar: Grammar[]; phrases: Phrase[] }): QuizQuestion[] {
+  const pools: (Word | Grammar | Phrase)[][] = [shuffle(vocab), shuffle(grammar), shuffle(phrases)];
+  const core = pools.flatMap(group => group.slice(0, 3));
+  const extra = shuffle(pools.flatMap(group => group.slice(3))).slice(0, 10 - core.length);
+  return shuffle([...core, ...extra]).map(card => {
+    if ('word' in card) return wordMeaning(card, vocab);
+    if ('pattern' in card) return grammarCloze(card, Math.floor(Math.random() * card.cloze.length));
+    return phraseCloze(card);
+  });
 }
 
 /** Correct answer as display text, for the feedback sheet. */

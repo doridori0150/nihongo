@@ -4,6 +4,7 @@ import { isGrammar, isPhrase, isWord, itemMeaning, itemTitle, type Grammar, type
 import { addDays, formatKo, relativeKo, today } from '../lib/date';
 import { plain } from '../lib/jtext';
 import { Conversation } from './Conversation';
+import { Quiz } from './Quiz';
 
 type Card = (Word | Grammar | Phrase) & { added: string };
 type Category = 'vocab' | 'grammar' | 'phrases';
@@ -13,13 +14,14 @@ type Catalog = {
   phrases: (Phrase & { added: string })[];
   roleplays: Roleplay[];
 };
-type Tab = Category | 'review' | 'talk';
+type Tab = Category | 'quiz' | 'review' | 'talk';
 type Schedule = Record<string, { due: string; stage: number }>;
 
 const tabs: { id: Tab; label: string }[] = [
   { id: 'vocab', label: '단어' },
   { id: 'grammar', label: '문법' },
   { id: 'phrases', label: '표현' },
+  { id: 'quiz', label: '퀴즈' },
   { id: 'review', label: '복습' },
   { id: 'talk', label: '회화' },
 ];
@@ -199,6 +201,7 @@ export function App() {
       {storageError && <div className="notice" role="alert">브라우저 저장소에 복습 기록을 저장할 수 없습니다.</div>}
       {loadError ? <div className="empty" role="alert">자료를 불러오지 못했습니다. ({loadError}) <button type="button" className="button" onClick={() => { setLoadError(''); setRetry(retry + 1); }}>다시 시도</button></div>
         : !catalog ? <p className="empty" role="status">학습 자료 불러오는 중…</p>
+        : tab === 'quiz' ? <Quiz catalog={catalog} />
         : tab === 'review' ? <Review cards={[...catalog.vocab, ...catalog.grammar, ...catalog.phrases]} schedule={schedule} onToggle={toggle} onRate={rate} />
         : tab === 'talk' ? <Conversation phrases={catalog.phrases} roleplays={catalog.roleplays} />
         : <Listing key={tab} tab={tab} cards={catalog[tab]} schedule={schedule} onToggle={toggle} />}
