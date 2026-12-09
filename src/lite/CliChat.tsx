@@ -1,0 +1,250 @@
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { JP, Speak } from '../components/JP';
+
+/**
+ * 상황 채팅: 이 기기에서 돌아가는 로컬 다리(nihongo-chat/bridge.mjs)가 로그인된 claude CLI(정액제)를 불러 대화 상대를 맡는다.
+ * 대화 기록과 상황 목록은 다리 쪽(로컬 폴더)에만 저장된다.
+ */
+type Correction = { needed: boolean; fixed: string; explain: string };
+type Message = { role: 'user' | 'assistant'; text: string; ko?: string; correction?: Correction; at: string };
+type Situation = { title: string; group: string; partner: string; setting_ko: string; goal_ko: string; register: 'polite' | 'casual'; adult?: boolean };
+type Preset = Situation & { id: string };
+type Session = { id: string; situation: Situation; created: string; updated: string; messages: Message[]; summary?: string };
+type SessionItem = { id: string; title: string; group: string; adult?: boolean; updated: string; count: number; preview: string };
+
+const bridgeKey = 'nd.lite.chatBridge';
+const defaultBridge = 'http://127.0.0.1:7270';
+
+function readBridge() {
+  try { return localStorage.getItem(bridgeKey) || defaultBridge; } catch { return defaultBridge; }
+}
+
+async function call<T>(base: string, path: string, init?: { method?: string; body?: object }): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(`${base}/api${path}`, {
+      method: init?.method ?? 'GET',
+      headers: init?.method && init.method !== 'GET' ? { 'Content-Type': 'application/json', 'X-Nihongo-Chat': '1' } : undefined,
+      body: init?.body ? JSON.stringify(init.body) : undefined,
+      cache: 'no-store',
+      signal: AbortSignal.timeout(260000),
+    });
+  } catch {
+    throw new Error('offline');
+  }
+  const data = await response.json().catch(() => ({})) as T & { error?: string };
+  if (!response.ok) throw new Error(data.error ?? `오류 (${response.status})`);
+  return data;
+}
+
+const dateTime = (iso: string) => new Date(iso).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+
+function Offline({ base, onRetry }: { base: string; onRetry: () => void }) {
+  const servedLocally = location.hostname === '127.0.0.1' || location.hostname === 'localhost';
+  return <div className="practice-panel">
+    <h2>상황 채팅 연결이 꺼져 있습니다</h2>
+    <p>이 맥의 터미널에서 다리를 켜 주세요. 로그인된 Claude Code(정액제)로 대화합니다.</p>
+    <pre className="chat-command">node ~/Projects/외국어/nihongo-chat/bridge.mjs</pre>
+    {!servedLocally && <p className="memo-guide">켰는데도 연결이 안 되면(사파리 등 브라우저가 https 사이트에서 내 컴퓨터 주소로 가는 요청을 막는 경우) <a href={`${base}/lite/#talk`}>{base}/lite/</a> 에서 여세요. 같은 사이트를 다리가 직접 보여 줍니다.</p>}
+    <button type="button" className="button primary" onClick={onRetry}>다시 연결</button>
+  </div>;
+}
+
+function NewChat({ presets, busy, onStart }: { presets: Preset[]; busy: boolean; onStart: (body: { presetId: string } | { custom: Situation }) => void }) {
+  const [showAdult, setShowAdult] = useState(false);
+  const [custom, setCustom] = useState(false);
+  const [form, setForm] = useState<Situation>({ title: '', group: '직접', partner: '', setting_ko: '', goal_ko: '', register: 'polite', adult: false });
+  const visible = presets.filter(preset => showAdult || !preset.adult);
+  const groups = [...new Set(visible.map(preset => preset.group))];
+
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    onStart({ custom: form });
+  }
+
+  return <section className="practice-panel" aria-labelledby="new-chat">
+    <div className="section-head"><h2 id="new-chat">새 대화</h2>
+      <label className="chat-toggle"><input type="checkbox" checked={showAdult} onChange={event => setShowAdult(event.target.checked)} /> 19금 상황 보기</label>
+    </div>
+    {groups.map(group => <div key={group} className="chat-group">
+      <div className="scene-text">{group}</div>
+      <div className="chat-presets">{visible.filter(preset => preset.group === group).map(preset => (
+        <button type="button" key={preset.id} className="button chat-preset" disabled={busy} onClick={() => onStart({ presetId: preset.id })}>
+          <strong>{preset.title}</strong><span>{preset.setting_ko}</span>
+        </button>
+      ))}</div>
+    </div>)}
+    <details open={custom} onToggle={event => setCustom((event.target as HTMLDetailsElement).open)}>
+      <summary>상황 직접 만들기</summary>
+      <form className="chat-custom" onSubmit={submit}>
+        <label>제목<input value={form.title} onChange={event => setForm({ ...form, title: event.target.value })} maxLength={60} placeholder="예: 온천 마을 기념품 가게" /></label>
+        <label>상대(일본어나 한국어)<textarea rows={2} required value={form.partner} onChange={event => setForm({ ...form, partner: event.target.value })} maxLength={400} placeholder="예: 気さくなおばあちゃん店主。方言まじり。" /></label>
+        <label>상황<textarea rows={2} required value={form.setting_ko} onChange={event => setForm({ ...form, setting_ko: event.target.value })} maxLength={600} placeholder="예: 비 오는 저녁, 문 닫기 직전에 가게에 들어갔다." /></label>
+        <label>내 목표<input value={form.goal_ko} onChange={event => setForm({ ...form, goal_ko: event.target.value })} maxLength={300} placeholder="예: 선물을 고르고 포장 부탁하기" /></label>
+        <div className="actions">
+          <label><input type="radio" checked={form.register === 'polite'} onChange={() => setForm({ ...form, register: 'polite' })} /> 존댓말</label>
+          <label><input type="radio" checked={form.register === 'casual'} onChange={() => setForm({ ...form, register: 'casual' })} /> 반말</label>
+          <label><input type="checkbox" checked={Boolean(form.adult)} onChange={event => setForm({ ...form, adult: event.target.checked })} /> 19금(성인끼리)</label>
+        </div>
+        <button type="submit" className="button primary" disabled={busy}>이 상황으로 시작</button>
+      </form>
+    </details>
+  </section>;
+}
+
+function Chat({ session, busy, error, onSend, onUndo, onClose }: {
+  session: Session; busy: boolean; error: string;
+  onSend: (text: string) => Promise<boolean>; onUndo: () => Promise<string | null>; onClose: () => void;
+}) {
+  const [draft, setDraft] = useState('');
+  const end = useRef<HTMLDivElement>(null);
+  useEffect(() => { end.current?.scrollIntoView({ block: 'end' }); }, [session.messages.length, busy]);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    const text = draft.trim();
+    if (!text || busy) return;
+    if (await onSend(text)) setDraft('');
+  }
+
+  return <section className="practice-panel" aria-labelledby="chat-title">
+    <div className="section-head">
+      <div><h2 id="chat-title">{session.situation.title}</h2><p>{session.situation.setting_ko}</p></div>
+      <button type="button" className="button" onClick={onClose}>대화 목록</button>
+    </div>
+    {session.situation.goal_ko && <p className="formation">목표 · {session.situation.goal_ko}</p>}
+    <div role="log" aria-label="일본어 대화" className="transcript">
+      {session.messages.map((line, index) => <div key={index} className={`message ${line.role}`}>
+        <div className="scene-text">{line.role === 'user' ? '나' : '상대'}</div>
+        {line.role === 'user' ? <div lang="ja">{line.text}</div>
+          : <div className="example-line"><div lang="ja"><JP text={line.text} /></div><Speak jtext={line.text} /></div>}
+        {line.ko && <details><summary>뜻 보기</summary><p>{line.ko}</p></details>}
+        {line.correction?.needed && <p className="formation"><span lang="ja"><JP text={line.correction.fixed} /></span> · {line.correction.explain}</p>}
+      </div>)}
+      {busy && <div className="message assistant"><div className="scene-text">상대</div><p role="status">입력 중…</p></div>}
+      <div ref={end} />
+    </div>
+    {error && <p className="notice" role="alert">{error}</p>}
+    <form onSubmit={submit}>
+      <label htmlFor="cli-answer">일본어로 답하기 (모르면 한국어로 써도 고친 문장을 알려 줍니다)</label>
+      <textarea id="cli-answer" rows={2} lang="ja" value={draft} maxLength={1000} disabled={busy}
+        onChange={event => setDraft(event.target.value)}
+        onKeyDown={event => { if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) void submit(event); }} />
+      <div className="actions">
+        <button type="button" className="button" disabled={busy || !session.messages.some(m => m.role === 'user')}
+          onClick={async () => { const text = await onUndo(); if (text !== null) setDraft(text); }}>마지막 말 되돌리기</button>
+        <button type="submit" className="button primary" disabled={busy || !draft.trim()}>{busy ? '응답 기다리는 중…' : '보내기 (⌘↵)'}</button>
+      </div>
+    </form>
+  </section>;
+}
+
+export function CliChat() {
+  const [base, setBase] = useState(readBridge);
+  const [status, setStatus] = useState<'checking' | 'offline' | 'online'>('checking');
+  const [presets, setPresets] = useState<Preset[]>([]);
+  const [sessions, setSessions] = useState<SessionItem[]>([]);
+  const [session, setSession] = useState<Session | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [showAdultHistory, setShowAdultHistory] = useState(false);
+
+  const fail = useCallback((failure: unknown) => {
+    const message = failure instanceof Error ? failure.message : String(failure);
+    if (message === 'offline') setStatus('offline');
+    else setError(message);
+  }, []);
+
+  const connect = useCallback(async () => {
+    setStatus('checking');
+    setError('');
+    try {
+      await call(base, '/health');
+      const [loadedPresets, loadedSessions] = await Promise.all([call<Preset[]>(base, '/presets'), call<SessionItem[]>(base, '/sessions')]);
+      setPresets(loadedPresets);
+      setSessions(loadedSessions);
+      setStatus('online');
+    } catch (failure) {
+      setStatus('offline');
+      if (failure instanceof Error && failure.message !== 'offline') setError(failure.message);
+    }
+  }, [base]);
+
+  useEffect(() => { void connect(); }, [connect]);
+
+  async function run<T>(work: () => Promise<T>): Promise<T | undefined> {
+    setBusy(true);
+    setError('');
+    try { return await work(); }
+    catch (failure) { fail(failure); return undefined; }
+    finally { setBusy(false); }
+  }
+
+  const refreshList = () => call<SessionItem[]>(base, '/sessions').then(setSessions).catch(fail);
+
+  async function start(body: { presetId: string } | { custom: Situation }) {
+    const created = await run(() => call<Session>(base, '/sessions', { method: 'POST', body }));
+    if (created) { setSession(created); void refreshList(); }
+  }
+
+  async function send(text: string) {
+    if (!session) return false;
+    const pending: Session = { ...session, messages: [...session.messages, { role: 'user', text, at: new Date().toISOString() }] };
+    setSession(pending);
+    const next = await run(() => call<Session>(base, `/sessions/${session.id}/messages`, { method: 'POST', body: { text } }));
+    setSession(next ?? session);
+    return Boolean(next);
+  }
+
+  async function undo() {
+    if (!session) return null;
+    const result = await run(() => call<{ session: Session; text: string }>(base, `/sessions/${session.id}/undo`, { method: 'POST' }));
+    if (!result) return null;
+    setSession(result.session);
+    return result.text;
+  }
+
+  async function open(id: string) {
+    const loaded = await run(() => call<Session>(base, `/sessions/${id}`));
+    if (loaded) setSession(loaded);
+  }
+
+  async function remove(item: SessionItem) {
+    if (!confirm(`「${item.title}」 대화를 지울까요? (다리 폴더의 휴지통으로 옮깁니다)`)) return;
+    await run(() => call(base, `/sessions/${item.id}`, { method: 'DELETE' }));
+    void refreshList();
+  }
+
+  const settings = <details className="key-settings">
+    <summary>연결 주소</summary>
+    <p>로컬 다리 주소입니다. 기본값은 {defaultBridge} 입니다.</p>
+    <form onSubmit={event => { event.preventDefault(); try { localStorage.setItem(bridgeKey, base); } catch { /* 저장 못 해도 이번 탭에서는 쓴다 */ } void connect(); }}>
+      <input aria-label="다리 주소" value={base} onChange={event => setBase(event.target.value.trim().replace(/\/$/, ''))} />
+      <button type="submit" className="button">저장하고 연결</button>
+    </form>
+  </details>;
+
+  if (status === 'checking') return <p className="empty" role="status">상황 채팅 연결 확인 중…</p>;
+  if (status === 'offline') return <>{error && <p className="notice" role="alert">{error}</p>}<Offline base={base} onRetry={() => void connect()} />{settings}</>;
+  if (session) return <Chat session={session} busy={busy} error={error} onSend={send} onUndo={undo}
+    onClose={() => { setSession(null); setError(''); void refreshList(); }} />;
+
+  const history = sessions.filter(item => showAdultHistory || !item.adult);
+  return <>
+    {error && <p className="notice" role="alert">{error}</p>}
+    {busy && <p className="empty" role="status">대화를 여는 중…</p>}
+    {sessions.length > 0 && <section className="practice-panel" aria-labelledby="chat-history">
+      <div className="section-head"><h2 id="chat-history">이어서 하기</h2>
+        {sessions.some(item => item.adult) && <label className="chat-toggle"><input type="checkbox" checked={showAdultHistory} onChange={event => setShowAdultHistory(event.target.checked)} /> 19금 대화 보기</label>}
+      </div>
+      <ul className="saved-list">{history.map(item => <li key={item.id}>
+        <button type="button" className="chat-open" disabled={busy} onClick={() => void open(item.id)}>
+          <b>{item.title}</b><div className="scene-text">{item.group} · {item.count}마디 · {dateTime(item.updated)}</div><div lang="ja" className="chat-preview">{item.preview}</div>
+        </button>
+        <button type="button" className="button" disabled={busy} onClick={() => void remove(item)} aria-label={`${item.title} 대화 지우기`}>지우기</button>
+      </li>)}</ul>
+    </section>}
+    <NewChat presets={presets} busy={busy} onStart={start} />
+    {settings}
+  </>;
+}

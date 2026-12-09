@@ -135,3 +135,19 @@ a.button { display: inline-block; text-decoration: none; }
   .listing-filters input { grid-column: 1 / -1; }
   .quiz-options { grid-template-columns: 1fr; }
 }
+.memo-guide { color: #4f5b53; font-size: .92rem; line-height: 1.6; margin: 0 0 12px; }
+.chat-command { background: #eef2ee; border-radius: 6px; padding: 10px 12px; overflow-x: auto; font-size: .88rem; }
+.chat-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: .9rem; }
+.chat-group { margin: 12px 0; }
+.chat-presets { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 8px; margin-top: 6px; }
+.chat-preset { display: grid; gap: 4px; text-align: left; height: auto; padding: 10px 12px; }
+.chat-preset span { font-size: .84rem; font-weight: 400; color: #4f5b53; line-height: 1.45; }
+.chat-custom { display: grid; gap: 10px; margin-top: 10px; }
+.chat-custom label { display: grid; gap: 4px; }
+.chat-custom .actions label { display: inline-flex; gap: 4px; align-items: center; }
+.chat-open { flex: 1; text-align: left; background: none; border: 0; padding: 0; cursor: pointer; font: inherit; color: inherit; }
+.chat-preview { font-size: .86rem; color: #4f5b53; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 60ch; }
+.card-marks { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.study-card[data-known] { opacity: .72; }
+.quiz-scope { align-items: center; }
+.quiz-scope .scene-text { flex-basis: 100%; }

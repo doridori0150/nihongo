@@ -1,12 +1,19 @@
 import type { QuizQuestion } from '../lib/quiz';
-import { addWrongAnswer, readWrongAnswers, type WrongAnswer } from './wrongAnswers';
+import { memoAdd, memoFail, memoFromWrong, memoPass, type MemoBook, type MemoEntry, type MemoReason } from './memo';
+import { addWrongAnswer, questionKey, readWrongAnswers, type WrongAnswer } from './wrongAnswers';
 
 export type ReviewCard = { due: string; stage: number };
 export type Schedule = Record<string, ReviewCard>;
 export type DeviceProgress = {
   review: Record<string, { card: ReviewCard | null; at: number }>;
   wrong: WrongAnswer[];
+  /** 암기 노트. 예전 기기 기록에는 없을 수 있다. */
+  memo?: MemoBook;
+  /** 카드 표시: basket = 퀴즈 바구니, known = 외워서 목록에서 숨김. 키는 `basket:<카드 ID>` 꼴 */
+  marks?: Record<string, { on: boolean; at: number }>;
 };
+export type MarkKind = 'basket' | 'known';
+export type Marks = Record<MarkKind, Set<string>>;
 export type Progress = { device: string; own: DeviceProgress; peers: Record<string, DeviceProgress> };
 export const progressKey = 'nd.lite.progress.v2';
 
@@ -14,11 +21,16 @@ export function readProgress(): Progress {
   let review = {};
   try {
     const saved = localStorage.getItem(progressKey);
-    if (saved) return JSON.parse(saved) as Progress;
+    if (saved) {
+      const progress = JSON.parse(saved) as Progress;
+      if (!progress.own.memo) progress.own.memo = memoFromWrong(progress.own.wrong);
+      return progress;
+    }
     const legacy = JSON.parse(localStorage.getItem('nd.lite.review.v1') ?? '{}') as Schedule;
     review = Object.fromEntries(Object.entries(legacy).map(([id, card]) => [id, { card, at: 0 }]));
   } catch { /* Keep the app usable when browser storage is unavailable. */ }
-  return { device: crypto.randomUUID(), own: { review, wrong: readWrongAnswers() }, peers: {} };
+  const wrong = readWrongAnswers();
+  return { device: crypto.randomUUID(), own: { review, wrong, memo: memoFromWrong(wrong) }, peers: {} };
 }
 
 export function updateReview(progress: Progress, id: string, card: ReviewCard | null): Progress {
@@ -31,11 +43,49 @@ export function updateWrong(progress: Progress, question: QuizQuestion, selected
   return { ...progress, own: { ...progress.own, wrong: addWrongAnswer(progress.own.wrong, question, selected) } };
 }
 
-export function studyRecords(progress: Progress): { schedule: Schedule; wrongAnswers: WrongAnswer[] } {
+function setMemo(progress: Progress, key: string, entry: MemoEntry | null): Progress {
+  const devices = [progress.own, ...Object.values(progress.peers)];
+  const at = Math.max(Date.now(), ...devices.map(device => (device.memo?.[key]?.at ?? 0) + 1));
+  return { ...progress, own: { ...progress.own, memo: { ...progress.own.memo, [key]: { entry, at } } } };
+}
+
+/** 틀렸거나 찍어서 맞힌 문제를 암기 노트 1단계(내일)로 넣는다. 이미 있으면 1단계로 되돌린다. */
+export function addMemo(progress: Progress, question: QuizQuestion, reason: MemoReason): Progress {
+  const key = questionKey(question);
+  const previous = studyRecords(progress).memo.find(entry => entry.key === key);
+  return setMemo(progress, key, previous && previous.stage !== 4 ? memoFail(previous, reason) : memoAdd(previous, question, reason));
+}
+
+export function rateMemo(progress: Progress, key: string, result: 'pass' | MemoReason): Progress {
+  const entry = studyRecords(progress).memo.find(item => item.key === key);
+  if (!entry) return progress;
+  return setMemo(progress, key, result === 'pass' ? memoPass(entry) : memoFail(entry, result));
+}
+
+export function setMark(progress: Progress, kind: MarkKind, id: string, on: boolean): Progress {
+  const key = `${kind}:${id}`;
+  const devices = [progress.own, ...Object.values(progress.peers)];
+  const at = Math.max(Date.now(), ...devices.map(device => (device.marks?.[key]?.at ?? 0) + 1));
+  return { ...progress, own: { ...progress.own, marks: { ...progress.own.marks, [key]: { on, at } } } };
+}
+
+export function removeMemo(progress: Progress, key: string): Progress {
+  return setMemo(progress, key, null);
+}
+
+export function studyRecords(progress: Progress): { schedule: Schedule; wrongAnswers: WrongAnswer[]; memo: MemoEntry[]; marks: Marks } {
   const devices = Object.entries({ ...progress.peers, [progress.device]: progress.own }).sort(([a], [b]) => a.localeCompare(b));
   const reviews = new Map<string, DeviceProgress['review'][string]>();
   const wrong = new Map<string, WrongAnswer>();
+  const memo = new Map<string, NonNullable<DeviceProgress['memo']>[string]>();
+  const markMap = new Map<string, { on: boolean; at: number }>();
   for (const [, device] of devices) {
+    for (const [key, value] of Object.entries(device.marks ?? {})) {
+      if (value.at >= (markMap.get(key)?.at ?? -1)) markMap.set(key, value);
+    }
+    for (const [key, value] of Object.entries(device.memo ?? {})) {
+      if (value.at >= (memo.get(key)?.at ?? -1)) memo.set(key, value);
+    }
     for (const [id, value] of Object.entries(device.review)) {
       if (value.at >= (reviews.get(id)?.at ?? -1)) reviews.set(id, value);
     }
@@ -45,5 +95,12 @@ export function studyRecords(progress: Progress): { schedule: Schedule; wrongAns
     }
   }
   const schedule = Object.fromEntries([...reviews].flatMap(([id, entry]) => entry.card ? [[id, entry.card] as const] : []));
-  return { schedule, wrongAnswers: [...wrong.values()].sort((a, b) => b.lastAt - a.lastAt) };
+  const memoEntries = [...memo.values()].flatMap(({ entry }) => entry ? [entry] : []).sort((a, b) => a.due.localeCompare(b.due) || a.addedAt - b.addedAt);
+  const marks: Marks = { basket: new Set(), known: new Set() };
+  for (const [key, value] of markMap) {
+    const split = key.indexOf(':');
+    const kind = key.slice(0, split) as MarkKind;
+    if (value.on && marks[kind]) marks[kind].add(key.slice(split + 1));
+  }
+  return { schedule, wrongAnswers: [...wrong.values()].sort((a, b) => b.lastAt - a.lastAt), memo: memoEntries, marks };
 }

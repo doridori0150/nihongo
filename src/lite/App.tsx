@@ -5,9 +5,9 @@ import { addDays, formatKo, relativeKo, today } from '../lib/date';
 import { plain } from '../lib/jtext';
 import { Conversation } from './Conversation';
 import { Kanji } from './Kanji';
-import { Quiz, WrongNote } from './Quiz';
+import { MemoNote, Quiz } from './Quiz';
 import type { QuizQuestion } from '../lib/quiz';
-import { progressKey, readProgress, studyRecords, updateReview, updateWrong, type Progress, type Schedule } from './progress';
+import { addMemo, progressKey, rateMemo, readProgress, removeMemo, setMark, studyRecords, updateReview, updateWrong, type MarkKind, type Marks, type Progress, type Schedule } from './progress';
 import { readToken, syncGist, tokenKey } from './gistSync';
 
 type Card = (Word | Grammar | Phrase) & { added: string | null };
@@ -20,7 +20,7 @@ type Catalog = {
   opinions: Opinion[];
   roleplays: Roleplay[];
 };
-type Tab = Category | 'kanji' | 'quiz' | 'review' | 'talk' | 'wrong';
+type Tab = Category | 'kanji' | 'quiz' | 'memo' | 'review' | 'talk';
 
 const tabs: { id: Tab; label: string }[] = [
   { id: 'vocab', label: '단어' },
@@ -28,13 +28,14 @@ const tabs: { id: Tab; label: string }[] = [
   { id: 'phrases', label: '표현' },
   { id: 'kanji', label: '한자' },
   { id: 'quiz', label: '퀴즈' },
+  { id: 'memo', label: '암기' },
   { id: 'review', label: '복습' },
   { id: 'talk', label: '회화' },
 ];
 const intervals = [1, 3, 7, 14, 28, 60];
 
 function currentTab(): Tab {
-  if (location.hash === '#wrong') return 'wrong';
+  if (location.hash === '#wrong') return 'memo';
   return tabs.find(({ id }) => `#${id}` === location.hash)?.id ?? 'vocab';
 }
 
@@ -65,30 +66,87 @@ function CardDetail({ card }: { card: Card }) {
   );
 }
 
-function Listing({ cards, tab, schedule, onToggle }: { cards: Card[]; tab: Category; schedule: Schedule; onToggle: (id: string) => void }) {
+type View = 'learning' | 'known' | 'basket' | 'all';
+type Sort = 'date' | 'level-easy' | 'level-hard' | 'kana' | 'meaning' | 'theme';
+const sortLabels: Record<Sort, string> = {
+  date: '추가된 날짜별', 'level-easy': '급수 쉬운 순 (N3 → N1)', 'level-hard': '급수 어려운 순 (N1 → N3)',
+  kana: '일본어 읽기 순 (あいう)', meaning: '뜻 가나다순', theme: '주제별',
+};
+const levelRank: Record<Level, number> = { N3: 0, N2: 1, N1: 2 };
+const listingKey = 'nd.lite.listing.v1';
+
+function readListing(): { view: View; sort: Sort } {
+  try {
+    const saved = JSON.parse(localStorage.getItem(listingKey) ?? '{}') as { view?: View; sort?: Sort };
+    return { view: saved.view && saved.view in { learning: 1, known: 1, basket: 1, all: 1 } ? saved.view : 'learning', sort: saved.sort && saved.sort in sortLabels ? saved.sort : 'date' };
+  } catch { return { view: 'learning', sort: 'date' }; }
+}
+
+const readingOf = (card: Card) => isWord(card) ? card.reading : isPhrase(card) ? plain(card.jp) : card.pattern;
+
+function Listing({ cards, tab, schedule, marks, onToggle, onMark }: {
+  cards: Card[]; tab: Category; schedule: Schedule; marks: Marks;
+  onToggle: (id: string) => void; onMark: (kind: MarkKind, id: string, on: boolean) => void;
+}) {
   const pageSize = 48;
   const [query, setQuery] = useState('');
   const [level, setLevel] = useState<Level | ''>('');
   const [source, setSource] = useState('');
   const [limit, setLimit] = useState(pageSize);
+  const [{ view, sort }, setListing] = useState(readListing);
+  const [hidden, setHidden] = useState<Card | null>(null);
   const search = query.trim().normalize('NFKC').toLowerCase();
+  const knownHere = cards.filter(card => marks.known.has(card.id)).length;
+  const basketHere = cards.filter(card => marks.basket.has(card.id)).length;
   const filtered = cards.filter(card => (!level || card.level === level) &&
+    (view === 'all' || (view === 'known' ? marks.known.has(card.id) : view === 'basket' ? marks.basket.has(card.id) : !marks.known.has(card.id))) &&
     (!source || (source === 'recent') === Boolean(card.added)) && [itemTitle(card), itemMeaning(card), card.theme, card.level,
     isWord(card) ? `${card.reading} ${card.note}` : isPhrase(card) ? `${plain(card.jp)} ${card.note}` : `${card.explanation} ${card.formation}`,
   ].some(text => text.normalize('NFKC').toLowerCase().includes(search)));
-  const groups = new Map<string | null, Card[]>();
-  for (const card of filtered.slice(0, limit)) {
-    const group = groups.get(card.added);
+  const sorted = sort === 'date' ? filtered : [...filtered].sort((a, b) =>
+    sort === 'level-easy' ? levelRank[a.level] - levelRank[b.level]
+      : sort === 'level-hard' ? levelRank[b.level] - levelRank[a.level]
+      : sort === 'kana' ? readingOf(a).localeCompare(readingOf(b), 'ja')
+      : sort === 'meaning' ? itemMeaning(a).localeCompare(itemMeaning(b), 'ko')
+      : a.theme.localeCompare(b.theme, 'ko') || readingOf(a).localeCompare(readingOf(b), 'ja'));
+  const groupOf = (card: Card) => sort === 'date' ? (card.added ?? '풀버전 자료') : sort === 'theme' ? card.theme
+    : sort.startsWith('level') ? card.level : sortLabels[sort];
+  const groups = new Map<string, Card[]>();
+  for (const card of sorted.slice(0, limit)) {
+    const key = groupOf(card);
+    const group = groups.get(key);
     if (group) group.push(card);
-    else groups.set(card.added, [card]);
+    else groups.set(key, [card]);
   }
   const label = tabs.find(entry => entry.id === tab)!;
+
+  function choose(next: { view?: View; sort?: Sort }) {
+    const value = { view, sort, ...next };
+    setListing(value);
+    setLimit(pageSize);
+    setHidden(null);
+    try { localStorage.setItem(listingKey, JSON.stringify(value)); } catch { /* 이번 탭에서만 쓴다 */ }
+  }
+
+  function markKnown(card: Card, on: boolean) {
+    onMark('known', card.id, on);
+    setHidden(on && view === 'learning' ? card : null);
+  }
 
   return (
     <>
       <div className="section-head">
-        <div><h1>{label.label}</h1><p>{filtered.length}개{(search || level || source) && ` / 전체 ${cards.length}개`}</p></div>
+        <div><h1>{label.label}</h1><p>{filtered.length}개{(search || level || source || view !== 'learning') && ` / 전체 ${cards.length}개`}{knownHere > 0 && ` · 외워서 숨긴 카드 ${knownHere}개`}</p></div>
         <div className="listing-filters">
+          <select aria-label={`${label.label} 보기`} value={view} onChange={event => choose({ view: event.target.value as View })}>
+            <option value="learning">외우는 중 (숨긴 카드 빼고)</option>
+            <option value="basket">퀴즈 바구니 ({basketHere})</option>
+            <option value="known">외워서 숨긴 카드 ({knownHere})</option>
+            <option value="all">전체 보기</option>
+          </select>
+          <select aria-label={`${label.label} 정렬`} value={sort} onChange={event => choose({ sort: event.target.value as Sort })}>
+            {(Object.keys(sortLabels) as Sort[]).map(value => <option key={value} value={value}>{sortLabels[value]}</option>)}
+          </select>
           <select aria-label={`${label.label} 자료 범위`} value={source} onChange={event => { setSource(event.target.value); setLimit(pageSize); }}>
             <option value="">전체 자료</option><option value="recent">추가한 자료</option><option value="full">풀버전 자료</option>
           </select>
@@ -99,19 +157,26 @@ function Listing({ cards, tab, schedule, onToggle }: { cards: Card[]; tab: Categ
           <input type="search" value={query} onChange={event => { setQuery(event.target.value); setLimit(pageSize); }} aria-label={`${label.label} 검색`} placeholder="일본어·읽기·뜻 검색" />
         </div>
       </div>
-      {!filtered.length && <div className="empty" role="status">검색 결과가 없습니다.</div>}
-      {[...groups].map(([date, items]) => (
-        <section key={date} aria-labelledby={`date-${date}`} className="batch">
-          <h2 id={`date-${date}`} className="batch-title">{date ? <time dateTime={date}>{date.replaceAll('-', '.')}</time> : '풀버전 자료'}</h2>
+      {hidden && <p className="sync-status" role="status">「{itemTitle(hidden)}」를 외운 카드로 숨겼습니다. <button type="button" className="button" onClick={() => markKnown(hidden, false)}>되돌리기</button></p>}
+      {!filtered.length && <div className="empty" role="status">{view === 'known' ? '외워서 숨긴 카드가 없습니다.' : view === 'basket' ? '퀴즈 바구니가 비어 있습니다.' : '검색 결과가 없습니다.'}</div>}
+      {[...groups].map(([group, items]) => (
+        <section key={group} aria-label={group} className="batch">
+          <h2 className="batch-title">{/^\d{4}-\d{2}-\d{2}$/.test(group) ? <time dateTime={group}>{group.replaceAll('-', '.')}</time> : group} <span className="scene-text">{items.length}</span></h2>
           <div className="cards">
-            {items.map(card => (
-              <article className="study-card" key={card.id}>
-                <div className="card-meta"><span>{card.level} · {card.theme}</span><button type="button" className="save" aria-pressed={Boolean(schedule[card.id])} onClick={() => onToggle(card.id)}>{schedule[card.id] ? '담음' : '복습 담기'}</button></div>
+            {items.map(card => {
+              const inBasket = marks.basket.has(card.id);
+              const known = marks.known.has(card.id);
+              return <article className="study-card" key={card.id} data-known={known || undefined}>
+                <div className="card-meta"><span>{card.level} · {card.theme}{known && ' · 외움'}</span><button type="button" className="save" aria-pressed={Boolean(schedule[card.id])} onClick={() => onToggle(card.id)}>{schedule[card.id] ? '담음' : '복습 담기'}</button></div>
                 <h3 lang="ja" className="card-title">{title(card)}</h3>
                 <p className="meaning">{itemMeaning(card)}</p>
                 <details><summary>{isPhrase(card) ? '사용법 보기' : '예문·해설 보기'}</summary><CardDetail card={card} /></details>
-              </article>
-            ))}
+                <div className="card-marks">
+                  <button type="button" className="save" aria-pressed={inBasket} onClick={() => onMark('basket', card.id, !inBasket)}>{inBasket ? '바구니에 있음' : '퀴즈 바구니'}</button>
+                  <button type="button" className="save" aria-pressed={known} onClick={() => markKnown(card, !known)}>{known ? '외움 취소' : '외웠어요 · 숨기기'}</button>
+                </div>
+              </article>;
+            })}
           </div>
         </section>
       ))}
@@ -144,7 +209,7 @@ function Review({ cards, schedule, onToggle, onRate }: { cards: Card[]; schedule
   return (
     <>
       <div className="section-head"><div><h1>복습</h1><p>오늘 {due.length}개 · 담은 카드 {saved.length}개</p></div>
-        <div className="actions review-actions"><a className="button" href="#wrong">오답 노트</a>
+        <div className="actions review-actions"><a className="button" href="#memo">암기 노트</a>
           {next && <button type="button" className="button primary" onClick={() => setPractice(!practice)}>{practice ? '카드 목록' : '오늘 복습하기'}</button>}
         </div>
       </div>
@@ -173,7 +238,7 @@ export function App() {
   const [updating, setUpdating] = useState(false);
   const activeUpdate = useRef(false);
   const [updateMessage, setUpdateMessage] = useState('');
-  const { schedule, wrongAnswers } = studyRecords(progress);
+  const { schedule, wrongAnswers, memo, marks } = studyRecords(progress);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -223,7 +288,7 @@ export function App() {
   }
 
   function recordWrong(question: QuizQuestion, selected: number) {
-    save(current => updateWrong(current, question, selected));
+    save(current => addMemo(updateWrong(current, question, selected), question, 'wrong'));
   }
 
   async function refresh(connection = token) {
@@ -245,7 +310,7 @@ export function App() {
       setUpdateMessage([
         data.status === 'fulfilled' ? '최신 학습 자료를 받았습니다.' : '최신 학습 자료를 받지 못했습니다.',
         synced.status === 'rejected' ? (synced.reason instanceof Error ? synced.reason.message : '학습 기록을 동기화하지 못했습니다.')
-          : connection ? '복습·오답 기록을 동기화했습니다.' : '기기 간 동기화는 GitHub 연결 후 사용할 수 있습니다.',
+          : connection ? '복습·암기 노트 기록을 동기화했습니다.' : '기기 간 동기화는 GitHub 연결 후 사용할 수 있습니다.',
       ].join(' '));
     } finally {
       activeUpdate.current = false;
@@ -267,7 +332,7 @@ export function App() {
     <header className="site-header">
       <div className="frame">
         <a href="#vocab" className="brand"><span lang="ja">にほんご</span> Daily <span className="lite">Lite</span></a>
-        <nav aria-label="학습 메뉴">{tabs.map(item => <a key={item.id} href={`#${item.id}`} aria-current={item.id === (tab === 'wrong' ? 'review' : tab) ? 'page' : undefined}>{item.label}</a>)}</nav>
+        <nav aria-label="학습 메뉴">{tabs.map(item => <a key={item.id} href={`#${item.id}`} aria-current={item.id === tab ? 'page' : undefined}>{item.label}</a>)}</nav>
         <button type="button" className="button refresh-button" disabled={updating} onClick={() => void refresh()}>{updating ? '최신화 중…' : '최신화하기'}</button>
       </div>
     </header>
@@ -284,14 +349,16 @@ export function App() {
       </details>
       {updateMessage && <p className="sync-status" role="status">{updateMessage}</p>}
       {storageError && <div className="notice" role="alert">브라우저에 새 복습·오답 기록을 저장할 수 없습니다.</div>}
-      {tab === 'wrong' ? <WrongNote entries={wrongAnswers} />
+      {tab === 'memo' ? <MemoNote entries={memo} wrongAnswers={wrongAnswers}
+          onRate={(key, result) => save(current => rateMemo(current, key, result))} onRemove={key => save(current => removeMemo(current, key))} />
         : loadError ? <div className="empty" role="alert">자료를 불러오지 못했습니다. ({loadError}) <button type="button" className="button" onClick={() => void refresh()} disabled={updating}>다시 시도</button></div>
         : !catalog ? <p className="empty" role="status">학습 자료 불러오는 중…</p>
         : tab === 'kanji' ? <Kanji vocab={catalog.vocab} />
-        : tab === 'quiz' ? <Quiz catalog={catalog} onWrong={recordWrong} />
+        : tab === 'quiz' ? <Quiz catalog={catalog} marks={marks} onWrong={recordWrong} onGuess={question => save(current => addMemo(current, question, 'guess'))} />
         : tab === 'review' ? <Review cards={[...catalog.vocab, ...catalog.grammar, ...catalog.phrases]} schedule={schedule} onToggle={toggle} onRate={rate} />
         : tab === 'talk' ? <Conversation phrases={catalog.phrases} situations={catalog.situations} opinions={catalog.opinions} roleplays={catalog.roleplays} />
-        : <Listing key={tab} tab={tab} cards={catalog[tab]} schedule={schedule} onToggle={toggle} />}
+        : <Listing key={tab} tab={tab} cards={catalog[tab]} schedule={schedule} marks={marks} onToggle={toggle}
+          onMark={(kind, id, on) => save(current => setMark(current, kind, id, on))} />}
     </main>
   </>;
 }

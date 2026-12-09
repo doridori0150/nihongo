@@ -341,11 +341,30 @@ export function buildReview(items: Item[], c: Content): Exercise[] {
 }
 
 /** Ten Lite questions: sample each category first, then fill from the remaining cards. */
-export function buildStudyQuiz({ vocab, grammar, phrases }: { vocab: Word[]; grammar: Grammar[]; phrases: Phrase[] }): QuizQuestion[] {
-  const pools: (Word | Grammar | Phrase)[][] = [shuffle(vocab), shuffle(grammar), shuffle(phrases)];
-  const core = pools.flatMap(group => group.slice(0, 3));
-  const extra = shuffle(pools.flatMap(group => group.slice(3))).slice(0, 10 - core.length);
-  return shuffle([...core, ...extra]).map(card => {
+export interface StudyQuizOptions {
+  /** 먼저 낼 카드 ID(퀴즈 바구니) */
+  basket?: Set<string>;
+  /** 무작위 출제에서 뺄 카드 ID(외운 카드). 바구니에 있으면 그래도 낸다 */
+  exclude?: Set<string>;
+  /** 바구니 카드만 낸다 */
+  basketOnly?: boolean;
+}
+
+export function buildStudyQuiz({ vocab, grammar, phrases }: { vocab: Word[]; grammar: Grammar[]; phrases: Phrase[] }, options: StudyQuizOptions = {}): QuizQuestion[] {
+  const { basket = new Set<string>(), exclude = new Set<string>(), basketOnly = false } = options;
+  const size = 10;
+  const picked = shuffle([...vocab, ...grammar, ...phrases].filter(card => basket.has(card.id))).slice(0, size);
+  let chosen: (Word | Grammar | Phrase)[] = picked;
+  if (!basketOnly && picked.length < size) {
+    const taken = new Set(picked.map(card => card.id));
+    const usable = <T extends { id: string }>(group: T[]) => shuffle(group.filter(card => !taken.has(card.id) && !exclude.has(card.id)));
+    const pools: (Word | Grammar | Phrase)[][] = [usable(vocab), usable(grammar), usable(phrases)];
+    const perType = Math.max(0, Math.floor((size - picked.length) / 3));
+    const core = pools.flatMap(group => group.slice(0, perType));
+    const extra = shuffle(pools.flatMap(group => group.slice(perType))).slice(0, size - picked.length - core.length);
+    chosen = [...picked, ...core, ...extra];
+  }
+  return shuffle(chosen).map(card => {
     if ('word' in card) return wordMeaning(card, vocab);
     if ('pattern' in card) return grammarCloze(card, Math.floor(Math.random() * card.cloze.length));
     return phraseCloze(card);

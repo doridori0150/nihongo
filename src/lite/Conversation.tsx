@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { JP, Speak } from '../components/JP';
 import type { ChatTurn, Turn } from '../lib/ai';
 import type { Opinion, Phrase, Roleplay, Situation } from '../lib/content';
+import { CliChat } from './CliChat';
 
 type Line = ChatTurn & { ko?: string; correction?: Turn['correction'] };
 
@@ -93,7 +94,8 @@ const practiceModes = [
   { id: 'speaking', label: '표현 말하기' },
   { id: 'situation', label: '상황 대답' },
   { id: 'opinion', label: '의견 말하기' },
-  { id: 'roleplay', label: 'AI 역할극' },
+  { id: 'chat', label: '상황 채팅' },
+  { id: 'roleplay', label: 'AI 역할극 (API)' },
 ] as const;
 
 export function Conversation({ phrases, situations, opinions, roleplays }: { phrases: Phrase[]; situations: Situation[]; opinions: Opinion[]; roleplays: Roleplay[] }) {
@@ -122,6 +124,7 @@ export function Conversation({ phrases, situations, opinions, roleplays }: { phr
       <PromptPager index={index} total={responseItems.length} onChange={setIndex} />
       <ResponsePrompt key={response.id} item={response} />
     </>}
+    {mode === 'chat' && <CliChat />}
     {mode === 'roleplay' && roleplay && <>
       <div className="roleplay-settings">
         <label>상황 선택<select value={scenario} onChange={event => setScenario(Number(event.target.value))}>{roleplays.map((item, i) => <option key={item.title} value={i}>{item.title}</option>)}</select></label>
