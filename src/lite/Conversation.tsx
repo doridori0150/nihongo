@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { JP, Speak } from '../components/JP';
 import type { ChatTurn, Turn } from '../lib/ai';
-import type { Phrase, Roleplay } from '../lib/content';
+import type { Opinion, Phrase, Roleplay, Situation } from '../lib/content';
 
 type Line = ChatTurn & { ko?: string; correction?: Turn['correction'] };
 
@@ -17,6 +17,29 @@ function SpeakingPrompt({ phrase }: { phrase: Phrase }) {
       <div className="example-line"><div lang="ja"><JP text={phrase.jp} highlight={phrase.expression} /></div><Speak jtext={phrase.jp} /></div>
       <p>{phrase.note}</p>
     </div>}
+  </div>;
+}
+
+function PromptPager({ index, total, onChange }: { index: number; total: number; onChange: (index: number) => void }) {
+  return <div className="pager">
+    <button type="button" className="button" disabled={index === 0} onClick={() => onChange(index - 1)}>이전</button>
+    <span>{index + 1} / {total}</span>
+    <button type="button" className="button" disabled={index + 1 >= total} onClick={() => onChange(index + 1)}>다음</button>
+  </div>;
+}
+
+function ResponsePrompt({ item }: { item: Situation | Opinion }) {
+  const situation = 'line' in item;
+  const prompt = situation ? item.line : item.question;
+  return <div className="practice-panel">
+    <span className="scene-text">{item.theme}</span>
+    {situation && <p>{item.scene}</p>}
+    <div className="example-line"><h2 lang="ja"><JP text={prompt} /></h2><Speak jtext={prompt} /></div>
+    <details><summary>질문 뜻 보기</summary><p>{situation ? item.line_ko : item.question_ko}</p></details>
+    <p>{situation ? item.task : item.hint}</p>
+    <label htmlFor="response-answer">일본어로 답해 보세요.</label>
+    <textarea id="response-answer" lang="ja" rows={3} maxLength={1000} />
+    <details><summary>예시 답안 보기</summary><p lang="ja"><JP text={item.sample} /></p></details>
   </div>;
 }
 
@@ -66,24 +89,38 @@ function Scenario({ scenario, apiKey }: { scenario: Roleplay; apiKey: string }) 
   </div>;
 }
 
-export function Conversation({ phrases, roleplays }: { phrases: Phrase[]; roleplays: Roleplay[] }) {
-  const [mode, setMode] = useState<'speaking' | 'roleplay'>('speaking');
+const practiceModes = [
+  { id: 'speaking', label: '표현 말하기' },
+  { id: 'situation', label: '상황 대답' },
+  { id: 'opinion', label: '의견 말하기' },
+  { id: 'roleplay', label: 'AI 역할극' },
+] as const;
+
+export function Conversation({ phrases, situations, opinions, roleplays }: { phrases: Phrase[]; situations: Situation[]; opinions: Opinion[]; roleplays: Roleplay[] }) {
+  const [mode, setMode] = useState<(typeof practiceModes)[number]['id']>('speaking');
   const [index, setIndex] = useState(0);
   const [scenario, setScenario] = useState(0);
   const [session, setSession] = useState(0);
   const [apiKey, setApiKey] = useState('');
   const phrase = phrases[index];
+  const responseItems = mode === 'situation' ? situations : opinions;
+  const response = responseItems[index];
   const roleplay = roleplays[scenario];
 
   return <>
     <div className="section-head"><div><h1>회화</h1></div></div>
     <div className="actions mode-picker" aria-label="회화 방식">
-      <button type="button" className="button" aria-pressed={mode === 'speaking'} onClick={() => setMode('speaking')}>표현 말하기</button>
-      <button type="button" className="button" aria-pressed={mode === 'roleplay'} onClick={() => setMode('roleplay')}>AI 역할극</button>
+      {practiceModes.map(({ id, label }) => <button type="button" key={id} className="button" aria-pressed={mode === id} onClick={() => {
+        if (mode !== id) { setMode(id); setIndex(0); }
+      }}>{label}</button>)}
     </div>
     {mode === 'speaking' && phrase && <>
-      <div className="pager"><button type="button" className="button" disabled={index === 0} onClick={() => setIndex(index - 1)}>이전</button><span>{index + 1} / {phrases.length}</span><button type="button" className="button" disabled={index + 1 === phrases.length} onClick={() => setIndex(index + 1)}>다음</button></div>
+      <PromptPager index={index} total={phrases.length} onChange={setIndex} />
       <SpeakingPrompt key={phrase.id} phrase={phrase} />
+    </>}
+    {(mode === 'situation' || mode === 'opinion') && response && <>
+      <PromptPager index={index} total={responseItems.length} onChange={setIndex} />
+      <ResponsePrompt key={response.id} item={response} />
     </>}
     {mode === 'roleplay' && roleplay && <>
       <div className="roleplay-settings">

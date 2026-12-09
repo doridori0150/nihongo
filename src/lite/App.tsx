@@ -1,28 +1,32 @@
 import { useEffect, useRef, useState } from 'react';
 import { JP, Speak, WordRuby } from '../components/JP';
-import { isGrammar, isPhrase, isWord, itemMeaning, itemTitle, type Grammar, type Phrase, type Roleplay, type Word } from '../lib/content';
+import { isGrammar, isPhrase, isWord, itemMeaning, itemTitle, type Grammar, type Level, type Opinion, type Phrase, type Roleplay, type Situation, type Word } from '../lib/content';
 import { addDays, formatKo, relativeKo, today } from '../lib/date';
 import { plain } from '../lib/jtext';
 import { Conversation } from './Conversation';
+import { Kanji } from './Kanji';
 import { Quiz, WrongNote } from './Quiz';
 import type { QuizQuestion } from '../lib/quiz';
 import { progressKey, readProgress, studyRecords, updateReview, updateWrong, type Progress, type Schedule } from './progress';
 import { readToken, syncGist, tokenKey } from './gistSync';
 
-type Card = (Word | Grammar | Phrase) & { added: string };
+type Card = (Word | Grammar | Phrase) & { added: string | null };
 type Category = 'vocab' | 'grammar' | 'phrases';
 type Catalog = {
-  vocab: (Word & { added: string })[];
-  grammar: (Grammar & { added: string })[];
-  phrases: (Phrase & { added: string })[];
+  vocab: (Word & { added: string | null })[];
+  grammar: (Grammar & { added: string | null })[];
+  phrases: (Phrase & { added: string | null })[];
+  situations: Situation[];
+  opinions: Opinion[];
   roleplays: Roleplay[];
 };
-type Tab = Category | 'quiz' | 'review' | 'talk' | 'wrong';
+type Tab = Category | 'kanji' | 'quiz' | 'review' | 'talk' | 'wrong';
 
 const tabs: { id: Tab; label: string }[] = [
   { id: 'vocab', label: '단어' },
   { id: 'grammar', label: '문법' },
   { id: 'phrases', label: '표현' },
+  { id: 'kanji', label: '한자' },
   { id: 'quiz', label: '퀴즈' },
   { id: 'review', label: '복습' },
   { id: 'talk', label: '회화' },
@@ -62,13 +66,18 @@ function CardDetail({ card }: { card: Card }) {
 }
 
 function Listing({ cards, tab, schedule, onToggle }: { cards: Card[]; tab: Category; schedule: Schedule; onToggle: (id: string) => void }) {
+  const pageSize = 48;
   const [query, setQuery] = useState('');
+  const [level, setLevel] = useState<Level | ''>('');
+  const [source, setSource] = useState('');
+  const [limit, setLimit] = useState(pageSize);
   const search = query.trim().normalize('NFKC').toLowerCase();
-  const filtered = cards.filter(card => [itemTitle(card), itemMeaning(card), card.theme, card.level,
+  const filtered = cards.filter(card => (!level || card.level === level) &&
+    (!source || (source === 'recent') === Boolean(card.added)) && [itemTitle(card), itemMeaning(card), card.theme, card.level,
     isWord(card) ? `${card.reading} ${card.note}` : isPhrase(card) ? `${plain(card.jp)} ${card.note}` : `${card.explanation} ${card.formation}`,
   ].some(text => text.normalize('NFKC').toLowerCase().includes(search)));
-  const groups = new Map<string, Card[]>();
-  for (const card of filtered) {
+  const groups = new Map<string | null, Card[]>();
+  for (const card of filtered.slice(0, limit)) {
     const group = groups.get(card.added);
     if (group) group.push(card);
     else groups.set(card.added, [card]);
@@ -78,13 +87,22 @@ function Listing({ cards, tab, schedule, onToggle }: { cards: Card[]; tab: Categ
   return (
     <>
       <div className="section-head">
-        <div><h1>{label.label}</h1><p>{filtered.length}개{search && ` / 전체 ${cards.length}개`}</p></div>
-        <input type="search" value={query} onChange={e => setQuery(e.target.value)} aria-label={`${label.label} 검색`} placeholder="일본어·읽기·뜻 검색" />
+        <div><h1>{label.label}</h1><p>{filtered.length}개{(search || level || source) && ` / 전체 ${cards.length}개`}</p></div>
+        <div className="listing-filters">
+          <select aria-label={`${label.label} 자료 범위`} value={source} onChange={event => { setSource(event.target.value); setLimit(pageSize); }}>
+            <option value="">전체 자료</option><option value="recent">추가한 자료</option><option value="full">풀버전 자료</option>
+          </select>
+          <select aria-label={`${label.label} 급수`} value={level} onChange={event => { setLevel(event.target.value as Level | ''); setLimit(pageSize); }}>
+            <option value="">전체 급수</option>
+            {(['N3', 'N2', 'N1'] as const).map(value => <option key={value}>{value}</option>)}
+          </select>
+          <input type="search" value={query} onChange={event => { setQuery(event.target.value); setLimit(pageSize); }} aria-label={`${label.label} 검색`} placeholder="일본어·읽기·뜻 검색" />
+        </div>
       </div>
       {!filtered.length && <div className="empty" role="status">검색 결과가 없습니다.</div>}
       {[...groups].map(([date, items]) => (
         <section key={date} aria-labelledby={`date-${date}`} className="batch">
-          <h2 id={`date-${date}`} className="batch-title"><time dateTime={date}>{date.replaceAll('-', '.')}</time><span>{items.length}개</span></h2>
+          <h2 id={`date-${date}`} className="batch-title">{date ? <time dateTime={date}>{date.replaceAll('-', '.')}</time> : '풀버전 자료'}</h2>
           <div className="cards">
             {items.map(card => (
               <article className="study-card" key={card.id}>
@@ -97,6 +115,7 @@ function Listing({ cards, tab, schedule, onToggle }: { cards: Card[]; tab: Categ
           </div>
         </section>
       ))}
+      {filtered.length > limit && <button type="button" className="button kanji-more" onClick={() => setLimit(limit + pageSize)}>더 보기 <span>({limit} / {filtered.length})</span></button>}
     </>
   );
 }
@@ -268,9 +287,10 @@ export function App() {
       {tab === 'wrong' ? <WrongNote entries={wrongAnswers} />
         : loadError ? <div className="empty" role="alert">자료를 불러오지 못했습니다. ({loadError}) <button type="button" className="button" onClick={() => void refresh()} disabled={updating}>다시 시도</button></div>
         : !catalog ? <p className="empty" role="status">학습 자료 불러오는 중…</p>
+        : tab === 'kanji' ? <Kanji vocab={catalog.vocab} />
         : tab === 'quiz' ? <Quiz catalog={catalog} onWrong={recordWrong} />
         : tab === 'review' ? <Review cards={[...catalog.vocab, ...catalog.grammar, ...catalog.phrases]} schedule={schedule} onToggle={toggle} onRate={rate} />
-        : tab === 'talk' ? <Conversation phrases={catalog.phrases} roleplays={catalog.roleplays} />
+        : tab === 'talk' ? <Conversation phrases={catalog.phrases} situations={catalog.situations} opinions={catalog.opinions} roleplays={catalog.roleplays} />
         : <Listing key={tab} tab={tab} cards={catalog[tab]} schedule={schedule} onToggle={toggle} />}
     </main>
   </>;

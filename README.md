@@ -59,8 +59,10 @@ node scripts/artifact-page.mjs <영문 경로>/nd-artifact
 ### Lite 최신화와 번역 등록
 
 - 웹의 **최신화하기**는 배포된 학습 자료를 다시 받습니다. 복습 카드와 오답 노트도 기기 간에 이어서 보려면 **기기 간 동기화 연결**에서 같은 GitHub 계정의 `gist` 권한 토큰을 각 기기에 등록하세요. 첫 기기에서 연결을 완료한 뒤 다른 기기를 연결하면 같은 Secret Gist를 찾습니다. 학습을 마친 기기에서 최신화한 다음, 이어서 쓸 기기에서도 최신화하세요.
-- 새 PC의 Codex에서 이 저장소를 클론하거나 pull한 뒤 프로젝트로 열면 `daily-nihongo-lite` 스킬을 발견합니다. 일본어 번역 요청에 자동 선택될 수 있고, `$daily-nihongo-lite`를 지정해 바로 호출할 수도 있습니다. 해당 PC의 Codex에도 저장소 쓰기 권한이 필요합니다. [스킬 파일](.agents/skills/daily-nihongo-lite/SKILL.md)
+- 새 PC의 Codex에서 이 저장소를 클론하거나 pull한 뒤 프로젝트로 열면 `daily-nihongo-lite` 스킬을 발견합니다. 일본어 번역에서 학습 카드 초안을 작성하고, 게시 요청을 받은 경우 배포합니다. [스킬 파일](.agents/skills/daily-nihongo-lite/SKILL.md)
 - 다른 Codex 프로젝트에서도 등록을 요청하려면 `$skill-installer`에 `https://github.com/doridori0150/nihongo/tree/main/.agents/skills/daily-nihongo-lite` 설치를 요청한 뒤 번역 요청에 `Daily Nihongo Lite에 추가`를 붙이세요.
+- 한자 탭은 [일본 문화청 상용한자표](https://www.bunka.go.jp/kokugo_nihongo/sisaku/joho/joho/kijun/naikaku/kanji/index.html)의 표제자 2,136자와 음독·훈독을 사용합니다. 검색, 읽기 가리기, Lite 단어장과의 연결을 제공합니다.
+- Lite에는 풀버전의 N3·N2·N1 단어, 문법, 문장과 상황 대답·의견 말하기·역할극을 포함합니다. 날짜가 있는 추가 자료는 먼저 표시되며, 풀버전 자료는 원본 빌드에서 읽습니다.
 
 콘텐츠는 `content-src/`의 JSON이고, 빌드할 때 `public/data/`로 묶입니다. 일본어는 `漢字{かんじ}` 후리가나 표기, `|`로 청크 구분 ([content-src/SPEC.md](content-src/SPEC.md)).
 

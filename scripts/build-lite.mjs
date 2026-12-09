@@ -9,6 +9,7 @@ import { parseJText } from './jtext.mjs';
 const root = fileURLToPath(new URL('..', import.meta.url));
 const src = join(root, 'content-src');
 const seed = 'daily-import-2026-12-03.json';
+const full = join(root, 'public', 'data');
 const read = path => JSON.parse(readFileSync(path, 'utf8'));
 const normalize = text => text.normalize('NFKC').replace(/\s+/g, '');
 const keys = {
@@ -40,11 +41,14 @@ for (const [category, identify] of Object.entries(studyIds)) {
     seen.add(key);
     ids.add(id);
   }
-  catalog[category] = rows.map(({ entry, added }) => ({ ...entry, id: identify(entry), added }));
+  const recent = rows.map(({ entry, added }) => ({ ...entry, id: identify(entry), added }));
+  // Reuse the full build's validated entries, stable IDs, and duplicate resolution.
+  const original = read(join(full, `${category}.json`)).filter(entry => !seen.has(keyOf(entry)) && !ids.has(entry.id));
+  catalog[category] = [...recent, ...original.map(entry => ({ ...entry, added: null }))];
   console.log(`lite ${category}: ${catalog[category].length}개`);
 }
 
 const out = join(root, 'public', 'lite');
 mkdirSync(out, { recursive: true });
-catalog.roleplays = read(join(src, 'qa', 'qa.json')).roleplays.slice(0, 4);
+Object.assign(catalog, read(join(full, 'qa.json')));
 writeFileSync(join(out, 'catalog.json'), JSON.stringify(catalog));
