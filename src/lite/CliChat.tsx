@@ -39,14 +39,52 @@ async function call<T>(base: string, path: string, init?: { method?: string; bod
 
 const dateTime = (iso: string) => new Date(iso).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 
-function Offline({ base, onRetry }: { base: string; onRetry: () => void }) {
+const isMac = /Mac|iPhone|iPad/.test(navigator.userAgent);
+
+function Offline({ base, onStarted }: { base: string; onStarted: () => void }) {
+  const [waiting, setWaiting] = useState(false);
+  const [failed, setFailed] = useState(false);
   const servedLocally = location.hostname === '127.0.0.1' || location.hostname === 'localhost';
+
+  async function start() {
+    setWaiting(true);
+    setFailed(false);
+    // 이 기기에 설치한 실행기(nihongochat://)가 다리를 켠다. 처음 한 번은 브라우저가 열지 물어본다.
+    location.href = 'nihongochat://start';
+    for (let i = 0; i < 20; i++) {
+      await new Promise(done => setTimeout(done, 1000));
+      try {
+        const response = await fetch(`${base}/api/health`, { cache: 'no-store', signal: AbortSignal.timeout(900) });
+        if (response.ok) { setWaiting(false); onStarted(); return; }
+      } catch { /* 아직 켜지는 중 */ }
+    }
+    setWaiting(false);
+    setFailed(true);
+  }
+
+  const devices = [
+    { id: 'mac', label: '맥북', setup: 'zsh ~/Projects/외국어/nihongo-chat/mac/install-mac.sh', manual: 'node ~/Projects/외국어/nihongo-chat/bridge.mjs' },
+    { id: 'pc', label: 'PC', setup: 'powershell -ExecutionPolicy Bypass -File .\\nihongo-chat\\windows\\install-windows.ps1', manual: 'node .\\nihongo-chat\\bridge.mjs' },
+  ];
+  const ordered = isMac ? devices : [...devices].reverse();
+
   return <div className="practice-panel">
-    <h2>상황 채팅 연결이 꺼져 있습니다</h2>
-    <p>이 맥의 터미널에서 다리를 켜 주세요. 로그인된 Claude Code(정액제)로 대화합니다.</p>
-    <pre className="chat-command">node ~/Projects/외국어/nihongo-chat/bridge.mjs</pre>
-    {!servedLocally && <p className="memo-guide">켰는데도 연결이 안 되면(사파리 등 브라우저가 https 사이트에서 내 컴퓨터 주소로 가는 요청을 막는 경우) <a href={`${base}/lite/#talk`}>{base}/lite/</a> 에서 여세요. 같은 사이트를 다리가 직접 보여 줍니다.</p>}
-    <button type="button" className="button primary" onClick={onRetry}>다시 연결</button>
+    <h2>상황 채팅 다리가 꺼져 있습니다</h2>
+    <p>이 기기에서 로그인된 Claude Code(정액제)로 대화합니다. 버튼을 누르면 이 기기의 다리를 켭니다. 처음에 브라우저가 「Nihongo 채팅 다리」를 열지 물으면 허용해 주세요.</p>
+    <div className="actions">
+      {ordered.map((device, i) => <button type="button" key={device.id} className={`button${i === 0 ? ' primary' : ''}`} disabled={waiting} onClick={() => void start()}>
+        {waiting ? '켜는 중…' : `${device.label}에서 켜기`}
+      </button>)}
+    </div>
+    {failed && <p className="notice" role="alert">20초 안에 켜지지 않았습니다. 아래의 처음 설치를 했는지 확인해 주세요.</p>}
+    {ordered.map(device => <details key={device.id} open={failed && device === ordered[0]}>
+      <summary>{device.label} 처음 설치 · 직접 켜기</summary>
+      <p className="memo-guide">처음 한 번만 터미널에서 실행합니다. {device.id === 'pc' ? 'PC에는 nihongo-chat 폴더를 옮겨 두고, node와 Claude Code(로그인까지)가 있어야 합니다.' : ''}</p>
+      <pre className="chat-command">{device.setup}</pre>
+      <p className="memo-guide">버튼 없이 직접 켤 때:</p>
+      <pre className="chat-command">{device.manual}</pre>
+    </details>)}
+    {!servedLocally && <p className="memo-guide">켜졌는데도 연결이 안 되면(사파리 등) <a href={`${base}/lite/#talk`}>{base}/lite/</a> 에서 여세요.</p>}
   </div>;
 }
 
@@ -215,17 +253,24 @@ export function CliChat() {
     void refreshList();
   }
 
+  async function stop() {
+    try { await call(base, '/shutdown', { method: 'POST' }); } catch { /* 이미 꺼졌으면 그대로 */ }
+    setSession(null);
+    setStatus('offline');
+  }
+
   const settings = <details className="key-settings">
-    <summary>연결 주소</summary>
+    <summary>연결 주소 · 다리 끄기</summary>
     <p>로컬 다리 주소입니다. 기본값은 {defaultBridge} 입니다.</p>
     <form onSubmit={event => { event.preventDefault(); try { localStorage.setItem(bridgeKey, base); } catch { /* 저장 못 해도 이번 탭에서는 쓴다 */ } void connect(); }}>
       <input aria-label="다리 주소" value={base} onChange={event => setBase(event.target.value.trim().replace(/\/$/, ''))} />
       <button type="submit" className="button">저장하고 연결</button>
     </form>
+    {status === 'online' && <button type="button" className="button" onClick={() => void stop()}>다리 끄기</button>}
   </details>;
 
   if (status === 'checking') return <p className="empty" role="status">상황 채팅 연결 확인 중…</p>;
-  if (status === 'offline') return <>{error && <p className="notice" role="alert">{error}</p>}<Offline base={base} onRetry={() => void connect()} />{settings}</>;
+  if (status === 'offline') return <>{error && <p className="notice" role="alert">{error}</p>}<Offline base={base} onStarted={() => void connect()} />{settings}</>;
   if (session) return <Chat session={session} busy={busy} error={error} onSend={send} onUndo={undo}
     onClose={() => { setSession(null); setError(''); void refreshList(); }} />;
 
