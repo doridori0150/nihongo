@@ -166,7 +166,7 @@ function Listing({ cards, tab, schedule, marks, onToggle, onMark }: {
             {items.map(card => {
               const inBasket = marks.basket.has(card.id);
               const known = marks.known.has(card.id);
-              return <article className="study-card" key={card.id} data-known={known || undefined}>
+              return <article className="study-card" key={card.id} data-level={card.level} data-known={known || undefined}>
                 <div className="card-meta"><span>{card.level} · {card.theme}{known && ' · 외움'}</span><button type="button" className="save" aria-pressed={Boolean(schedule[card.id])} onClick={() => onToggle(card.id)}>{schedule[card.id] ? '담음' : '복습 담기'}</button></div>
                 <h3 lang="ja" className="card-title">{title(card)}</h3>
                 <p className="meaning">{itemMeaning(card)}</p>
