@@ -105,7 +105,7 @@ function samePos(w: Word, pool: Word[]) {
   return pool.filter((x) => x.id !== w.id && x.pos === w.pos);
 }
 
-function wordMeaning(w: Word, pool: Word[]): QuizQuestion {
+export function wordMeaning(w: Word, pool: Word[]): QuizQuestion {
   const wrong = distinct(
     samePos(w, pool).map((x) => x.meaning),
     pool.map((x) => x.meaning),
@@ -155,7 +155,7 @@ function clozeOf(itemId: string, ex: Example, target: string, distractors: strin
   return { kind: 'cloze', itemId, title, jp: ex.jp, target, ko: ex.ko, options: opts, answer: opts.indexOf(target) };
 }
 
-function wordCloze(w: Word): Graded {
+export function wordCloze(w: Word): QuizQuestion {
   const ex = w.examples[w.cloze.ex] ?? w.examples[0];
   return clozeOf(w.id, ex, w.cloze.target, w.cloze.distractors);
 }
@@ -203,7 +203,7 @@ function wordExercise(w: Word, c: Content, kind: 'meaning' | 'reverse' | 'readin
 
 // ───────── grammar / phrase exercises ─────────
 
-function grammarMeaning(g: Grammar, pool: Grammar[]): Graded {
+export function grammarMeaning(g: Grammar, pool: Grammar[]): QuizQuestion {
   const wrong = distinct(
     pool.filter((x) => x.id !== g.id && x.theme !== g.theme).map((x) => x.meaning),
     pool.map((x) => x.meaning),
@@ -219,12 +219,12 @@ function grammarMeaning(g: Grammar, pool: Grammar[]): Graded {
   };
 }
 
-function grammarCloze(g: Grammar, i: number): QuizQuestion {
+export function grammarCloze(g: Grammar, i: number): QuizQuestion {
   const cz = g.cloze[i % g.cloze.length];
   return clozeOf(g.id, g.examples[cz.ex] ?? g.examples[0], cz.target, cz.distractors, '알맞은 문법을 고르세요');
 }
 
-function phraseMeaning(ph: Phrase, pool: Phrase[]): Graded {
+export function phraseMeaning(ph: Phrase, pool: Phrase[]): QuizQuestion {
   const wrong = distinct(
     pool.filter((x) => x.id !== ph.id && x.theme === ph.theme).map((x) => x.ko),
     pool.map((x) => x.ko),
@@ -240,7 +240,7 @@ function phraseMeaning(ph: Phrase, pool: Phrase[]): Graded {
   };
 }
 
-function phraseCloze(ph: Phrase): QuizQuestion {
+export function phraseCloze(ph: Phrase): QuizQuestion {
   return clozeOf(ph.id, { jp: ph.jp, ko: ph.ko, src: ph.src, scene: ph.scene }, ph.cloze.target, ph.cloze.distractors);
 }
 
@@ -348,26 +348,60 @@ export interface StudyQuizOptions {
   exclude?: Set<string>;
   /** 바구니 카드만 낸다 */
   basketOnly?: boolean;
+  /** 출제 스타일: sentence = 표현·예문 중심(단어도 예문 빈칸, 일상 표현 비중↑), balanced = 기존 균형 */
+  style?: 'sentence' | 'balanced';
 }
 
-export function buildStudyQuiz({ vocab, grammar, phrases }: { vocab: Word[]; grammar: Grammar[]; phrases: Phrase[] }, options: StudyQuizOptions = {}): QuizQuestion[] {
-  const { basket = new Set<string>(), exclude = new Set<string>(), basketOnly = false } = options;
+const SPOKEN_SRCS = new Set(['daily', 'travel', 'drama']);
+
+function preferSpoken<T extends { id: string; added?: string | null; src?: string; examples?: Example[] }>(group: T[]): T[] {
+  const real: T[] = [];
+  const rest: T[] = [];
+  for (const item of shuffle(group)) {
+    const isReal = Boolean(item.added) || (item.src ? SPOKEN_SRCS.has(item.src) : item.examples?.some(e => SPOKEN_SRCS.has(e.src)));
+    (isReal ? real : rest).push(item);
+  }
+  return [...real, ...rest];
+}
+
+export function buildStudyQuiz(
+  { vocab, grammar, phrases }: { vocab: (Word & { added?: string | null })[]; grammar: (Grammar & { added?: string | null })[]; phrases: (Phrase & { added?: string | null })[] },
+  options: StudyQuizOptions = {},
+): QuizQuestion[] {
+  const { basket = new Set<string>(), exclude = new Set<string>(), basketOnly = false, style = 'sentence' } = options;
   const size = 10;
   const picked = shuffle([...vocab, ...grammar, ...phrases].filter(card => basket.has(card.id))).slice(0, size);
   let chosen: (Word | Grammar | Phrase)[] = picked;
   if (!basketOnly && picked.length < size) {
     const taken = new Set(picked.map(card => card.id));
-    const usable = <T extends { id: string }>(group: T[]) => shuffle(group.filter(card => !taken.has(card.id) && !exclude.has(card.id)));
-    const pools: (Word | Grammar | Phrase)[][] = [usable(vocab), usable(grammar), usable(phrases)];
-    const perType = Math.max(0, Math.floor((size - picked.length) / 3));
-    const core = pools.flatMap(group => group.slice(0, perType));
-    const extra = shuffle(pools.flatMap(group => group.slice(perType))).slice(0, size - picked.length - core.length);
-    chosen = [...picked, ...core, ...extra];
+    const usable = <T extends { id: string; added?: string | null; src?: string; examples?: Example[] }>(group: T[]) => {
+      const pool = group.filter(card => !taken.has(card.id) && !exclude.has(card.id));
+      return style === 'sentence' ? preferSpoken(pool) : shuffle(pool);
+    };
+    const rem = size - picked.length;
+    if (style === 'sentence') {
+      // 표현·예문 중심: 표현 50% + 문법 예문 25% + 단어 예문 빈칸 25%
+      const pPool = usable(phrases);
+      const gPool = usable(grammar);
+      const vPool = usable(vocab);
+      const pWant = Math.ceil(rem * 0.5);
+      const gWant = Math.floor((rem - pWant) / 2);
+      const vWant = rem - pWant - gWant;
+      const core: (Word | Grammar | Phrase)[] = [...pPool.slice(0, pWant), ...gPool.slice(0, gWant), ...vPool.slice(0, vWant)];
+      const extra = shuffle([...pPool.slice(pWant), ...gPool.slice(gWant), ...vPool.slice(vWant)]).slice(0, Math.max(0, rem - core.length));
+      chosen = [...picked, ...core, ...extra];
+    } else {
+      const pools: (Word | Grammar | Phrase)[][] = [usable(vocab), usable(grammar), usable(phrases)];
+      const perType = Math.max(0, Math.floor(rem / 3));
+      const core = pools.flatMap(group => group.slice(0, perType));
+      const extra = shuffle(pools.flatMap(group => group.slice(perType))).slice(0, rem - core.length);
+      chosen = [...picked, ...core, ...extra];
+    }
   }
   return shuffle(chosen).map(card => {
-    if ('word' in card) return wordMeaning(card, vocab);
+    if ('word' in card) return style === 'sentence' ? wordCloze(card) : wordMeaning(card, vocab);
     if ('pattern' in card) return grammarCloze(card, Math.floor(Math.random() * card.cloze.length));
-    return phraseCloze(card);
+    return style === 'sentence' && Math.random() < 0.45 ? phraseMeaning(card, phrases) : phraseCloze(card);
   });
 }
 

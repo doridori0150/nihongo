@@ -11,9 +11,15 @@ export type DeviceProgress = {
   memo?: MemoBook;
   /** 카드 표시: basket = 퀴즈 바구니, known = 외워서 목록에서 숨김. 키는 `basket:<카드 ID>` 꼴 */
   marks?: Record<string, { on: boolean; at: number }>;
+  /** 미니 레슨으로 학습한 카드 기록 */
+  studied?: Record<string, { count: number; lastAt: number }>;
+  /** 날짜별(YYYY-MM-DD) 완료한 미니 레슨 수 */
+  daily?: Record<string, { lessons: number; at: number }>;
 };
 export type MarkKind = 'basket' | 'known';
 export type Marks = Record<MarkKind, Set<string>>;
+export type StudiedMap = Record<string, { count: number; lastAt: number }>;
+export type DailyMap = Record<string, number>;
 export type Progress = { device: string; own: DeviceProgress; peers: Record<string, DeviceProgress> };
 export const progressKey = 'nd.lite.progress.v2';
 
@@ -73,12 +79,34 @@ export function removeMemo(progress: Progress, key: string): Progress {
   return setMemo(progress, key, null);
 }
 
-export function studyRecords(progress: Progress): { schedule: Schedule; wrongAnswers: WrongAnswer[]; memo: MemoEntry[]; marks: Marks } {
+/** 미니 레슨 완료 기록: 학습한 카드 ID와 오늘 완료 세트 수를 누적한다. */
+export function recordLesson(progress: Progress, cardIds: string[], day: string): Progress {
+  const now = Date.now();
+  const studied = { ...(progress.own.studied ?? {}) };
+  for (const id of new Set(cardIds)) {
+    const prev = studied[id];
+    studied[id] = { count: (prev?.count ?? 0) + 1, lastAt: now };
+  }
+  const daily = { ...(progress.own.daily ?? {}) };
+  daily[day] = { lessons: (daily[day]?.lessons ?? 0) + 1, at: now };
+  return { ...progress, own: { ...progress.own, studied, daily } };
+}
+
+export function studyRecords(progress: Progress): {
+  schedule: Schedule;
+  wrongAnswers: WrongAnswer[];
+  memo: MemoEntry[];
+  marks: Marks;
+  studied: StudiedMap;
+  daily: DailyMap;
+} {
   const devices = Object.entries({ ...progress.peers, [progress.device]: progress.own }).sort(([a], [b]) => a.localeCompare(b));
   const reviews = new Map<string, DeviceProgress['review'][string]>();
   const wrong = new Map<string, WrongAnswer>();
   const memo = new Map<string, NonNullable<DeviceProgress['memo']>[string]>();
   const markMap = new Map<string, { on: boolean; at: number }>();
+  const studied: StudiedMap = {};
+  const daily: DailyMap = {};
   for (const [, device] of devices) {
     for (const [key, value] of Object.entries(device.marks ?? {})) {
       if (value.at >= (markMap.get(key)?.at ?? -1)) markMap.set(key, value);
@@ -93,6 +121,13 @@ export function studyRecords(progress: Progress): { schedule: Schedule; wrongAns
       const earlier = wrong.get(entry.key);
       wrong.set(entry.key, { ...(earlier && earlier.lastAt > entry.lastAt ? earlier : entry), count: entry.count + (earlier?.count ?? 0) });
     }
+    for (const [id, value] of Object.entries(device.studied ?? {})) {
+      const prev = studied[id];
+      studied[id] = { count: (prev?.count ?? 0) + value.count, lastAt: Math.max(prev?.lastAt ?? 0, value.lastAt) };
+    }
+    for (const [day, value] of Object.entries(device.daily ?? {})) {
+      daily[day] = (daily[day] ?? 0) + value.lessons;
+    }
   }
   const schedule = Object.fromEntries([...reviews].flatMap(([id, entry]) => entry.card ? [[id, entry.card] as const] : []));
   const memoEntries = [...memo.values()].flatMap(({ entry }) => entry ? [entry] : []).sort((a, b) => a.due.localeCompare(b.due) || a.addedAt - b.addedAt);
@@ -102,5 +137,5 @@ export function studyRecords(progress: Progress): { schedule: Schedule; wrongAns
     const kind = key.slice(0, split) as MarkKind;
     if (value.on && marks[kind]) marks[kind].add(key.slice(split + 1));
   }
-  return { schedule, wrongAnswers: [...wrong.values()].sort((a, b) => b.lastAt - a.lastAt), memo: memoEntries, marks };
+  return { schedule, wrongAnswers: [...wrong.values()].sort((a, b) => b.lastAt - a.lastAt), memo: memoEntries, marks, studied, daily };
 }
