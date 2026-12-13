@@ -1,12 +1,15 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { JP, Speak, WordRuby } from '../components/JP';
 import { isGrammar, isPhrase, isWord, itemMeaning, itemTitle, type Level } from '../lib/content';
 import { addDays, today } from '../lib/date';
 import { plain } from '../lib/jtext';
 import type { QuizQuestion } from '../lib/quiz';
+import { Basics } from './Basics';
 import { Conversation } from './Conversation';
 import { Kanji } from './Kanji';
+import { indexKanji, kanjiHintsForWord, loadJoyo, type KanjiEntry } from './kanjiData';
 import { Lesson } from './Lesson';
+import { Notebook } from './Notebook';
 import {
   buildLessonFromCards,
   buildTrackLesson,
@@ -21,12 +24,17 @@ import { Quiz, ReviewHub } from './Quiz';
 import { Today } from './Today';
 import {
   addMemo,
+  deleteNote,
+  importNotes,
   progressKey,
   rateMemo,
+  rateNote,
   readProgress,
   recordLesson,
   removeMemo,
+  saveNote,
   setMark,
+  setNoteMastered,
   studyRecords,
   updateReview,
   updateWrong,
@@ -39,7 +47,7 @@ import {
 import { readToken, syncGist, tokenKey } from './gistSync';
 
 type Category = 'vocab' | 'grammar' | 'phrases';
-type Tab = 'today' | Category | 'kanji' | 'quiz' | 'review' | 'talk';
+type Tab = 'today' | Category | 'kanji' | 'basics' | 'note' | 'quiz' | 'review' | 'talk';
 
 const tabs: { id: Tab; label: string }[] = [
   { id: 'today', label: '오늘' },
@@ -47,6 +55,8 @@ const tabs: { id: Tab; label: string }[] = [
   { id: 'grammar', label: '문법' },
   { id: 'phrases', label: '표현' },
   { id: 'kanji', label: '한자' },
+  { id: 'basics', label: '기초' },
+  { id: 'note', label: '필기' },
   { id: 'quiz', label: '퀴즈' },
   { id: 'review', label: '복습' },
   { id: 'talk', label: '회화' },
@@ -68,10 +78,21 @@ function title(card: LiteCard) {
   return isWord(card) ? <WordRuby word={card.word} reading={card.reading} /> : isPhrase(card) ? <JP text={card.jp} highlight={card.expression} /> : card.pattern;
 }
 
-function CardDetail({ card }: { card: LiteCard }) {
+function CardDetail({ card, kanjiMap }: { card: LiteCard; kanjiMap: Map<string, KanjiEntry> }) {
   if (isPhrase(card)) return <div className="card-detail"><p>{card.note}</p><div className="scene-text">{card.scene}</div><Speak jtext={card.jp} /></div>;
+  const hints = isWord(card) && kanjiMap.size > 0 ? kanjiHintsForWord(card.word, kanjiMap) : [];
   return (
     <div className="card-detail">
+      {hints.length > 0 && (
+        <p className="word-kanji-hints" aria-label="한자 훈음">
+          {hints.map(({ char, ko }, i) => (
+            <span key={char}>
+              {i > 0 && ' · '}
+              <strong lang="ja">{char}</strong> {ko}
+            </span>
+          ))}
+        </p>
+      )}
       {isGrammar(card) && <p className="formation">{card.formation}</p>}
       <p>{isWord(card) ? card.note : card.explanation}</p>
       {card.examples.map(({ jp, ko, scene }, index) => (
@@ -103,8 +124,8 @@ function readListing(): { view: View; sort: Sort } {
 
 const readingOf = (card: LiteCard) => isWord(card) ? card.reading : isPhrase(card) ? plain(card.jp) : card.pattern;
 
-function Listing({ cards, tab, schedule, marks, studied, onToggle, onMark, onStudyGroup }: {
-  cards: LiteCard[]; tab: Category; schedule: Schedule; marks: Marks; studied: StudiedMap;
+function Listing({ cards, tab, schedule, marks, studied, kanjiMap, onToggle, onMark, onStudyGroup }: {
+  cards: LiteCard[]; tab: Category; schedule: Schedule; marks: Marks; studied: StudiedMap; kanjiMap: Map<string, KanjiEntry>;
   onToggle: (id: string) => void; onMark: (kind: MarkKind, id: string, on: boolean) => void;
   onStudyGroup: (groupLabel: string, groupCards: LiteCard[]) => void;
 }) {
@@ -259,7 +280,7 @@ function Listing({ cards, tab, schedule, marks, studied, onToggle, onMark, onStu
                       )}
                     </>
                   )}
-                  <details><summary>{isPhrase(card) ? '사용법 보기' : '예문·해설 보기'}</summary><CardDetail card={card} /></details>
+                  <details><summary>{isPhrase(card) ? '사용법 보기' : '예문·해설 보기'}</summary><CardDetail card={card} kanjiMap={kanjiMap} /></details>
                   <div className="card-marks">
                     <button type="button" className="save" aria-pressed={inBasket} onClick={() => onMark('basket', card.id, !inBasket)}>{inBasket ? '바구니에 있음' : '퀴즈 바구니'}</button>
                     <button type="button" className="save" aria-pressed={known} onClick={() => markKnown(card, !known)}>{known ? '외움 취소' : '외웠어요 · 숨기기'}</button>
@@ -283,6 +304,7 @@ type LessonRunner = {
 export function App() {
   const [tab, setTab] = useState(currentTab);
   const [catalog, setCatalog] = useState<LiteCatalog>();
+  const [kanjiEntries, setKanjiEntries] = useState<KanjiEntry[]>();
   const [loadError, setLoadError] = useState('');
   const [storageError, setStorageError] = useState(false);
   const [progress, setProgress] = useState(readProgress);
@@ -293,13 +315,15 @@ export function App() {
   const activeUpdate = useRef(false);
   const [updateMessage, setUpdateMessage] = useState('');
   const [lesson, setLesson] = useState<LessonRunner | null>(null);
-  const { schedule, wrongAnswers, memo, marks, studied, daily } = studyRecords(progress);
+  const { schedule, wrongAnswers, memo, marks, studied, daily, notes } = studyRecords(progress);
+  const kanjiMap = useMemo(() => (kanjiEntries ? indexKanji(kanjiEntries) : new Map<string, KanjiEntry>()), [kanjiEntries]);
 
   useEffect(() => {
     const controller = new AbortController();
     loadCatalog(controller.signal).then(setCatalog).catch(error => {
       if (!controller.signal.aborted) setLoadError(error instanceof Error ? error.message : String(error));
     });
+    loadJoyo().then(setKanjiEntries).catch(() => { /* 한자 탭에서 재시도 가능 */ });
     return () => controller.abort();
   }, []);
 
@@ -348,6 +372,10 @@ export function App() {
 
   function recordWrong(question: QuizQuestion, selected: number) {
     save(current => addMemo(updateWrong(current, question, selected), question, 'wrong'));
+  }
+
+  function recordGuess(question: QuizQuestion) {
+    save(current => addMemo(current, question, 'guess'));
   }
 
   function startTrack(track: LessonTrack) {
@@ -461,17 +489,32 @@ export function App() {
           key={lesson.plan.id}
           plan={lesson.plan}
           onWrong={recordWrong}
-          onGuess={question => save(current => addMemo(current, question, 'guess'))}
+          onGuess={recordGuess}
           onMarkKnown={id => save(current => setMark(current, 'known', id, true))}
           onComplete={cardIds => save(current => recordLesson(current, cardIds, today()))}
           onNextSet={lesson.next ? () => { setLesson({ plan: lesson.next!(), next: lesson.next }); window.scrollTo(0, 0); } : undefined}
           onExit={() => setLesson(null)}
+        />
+      ) : tab === 'basics' ? (
+        <Basics onWrong={recordWrong} onGuess={recordGuess} />
+      ) : tab === 'note' ? (
+        <Notebook
+          notes={notes}
+          catalog={catalog}
+          schedule={schedule}
+          marks={marks}
+          onSave={note => save(current => saveNote(current, note))}
+          onDelete={id => save(current => deleteNote(current, id))}
+          onRate={(id, passed) => save(current => rateNote(current, id, passed))}
+          onToggleMastered={(id, mastered) => save(current => setNoteMastered(current, id, mastered))}
+          onImport={incoming => save(current => importNotes(current, incoming))}
         />
       ) : tab === 'review' ? (
         <ReviewHub
           entries={memo}
           wrongAnswers={wrongAnswers}
           cards={allCards}
+          kanjiMap={kanjiMap}
           schedule={schedule}
           onRateMemo={(key, result) => save(current => rateMemo(current, key, result))}
           onRemoveMemo={key => save(current => removeMemo(current, key))}
@@ -495,9 +538,9 @@ export function App() {
           onOpenReview={() => { location.hash = '#review'; setTab('review'); }}
         />
       ) : tab === 'kanji' ? (
-        <Kanji vocab={catalog.vocab} />
+        <Kanji vocab={catalog.vocab} entries={kanjiEntries} onWrong={recordWrong} onGuess={recordGuess} />
       ) : tab === 'quiz' ? (
-        <Quiz catalog={catalog} marks={marks} onWrong={recordWrong} onGuess={question => save(current => addMemo(current, question, 'guess'))} />
+        <Quiz catalog={catalog} kanjiEntries={kanjiEntries} marks={marks} onWrong={recordWrong} onGuess={recordGuess} />
       ) : tab === 'talk' ? (
         <Conversation phrases={catalog.phrases} situations={catalog.situations} opinions={catalog.opinions} roleplays={catalog.roleplays} />
       ) : (
@@ -508,6 +551,7 @@ export function App() {
           schedule={schedule}
           marks={marks}
           studied={studied}
+          kanjiMap={kanjiMap}
           onToggle={toggle}
           onMark={(kind, id, on) => save(current => setMark(current, kind, id, on))}
           onStudyGroup={startGroupLesson}

@@ -4,12 +4,19 @@ import { isGrammar, isPhrase, isWord, itemMeaning, itemTitle } from '../lib/cont
 import { plain, splitAtRange } from '../lib/jtext';
 import { answerText, buildStudyQuiz, type QuizQuestion } from '../lib/quiz';
 import { formatKo, relativeKo, today } from '../lib/date';
+import { buildWordsByKanji, kanjiCharFromId, kanjiLookup, type KanjiEntry } from './kanjiData';
+import { KanjiQuiz } from './KanjiQuiz';
 import { cardNote, type LiteCard, type LiteCatalog } from './lessonBuilder';
 import { memoInterval, memoStageLabel, reshuffled, type MemoEntry, type MemoReason } from './memo';
 import type { Marks, Schedule } from './progress';
 import type { WrongAnswer } from './wrongAnswers';
 
-const category = (id: string) => id.startsWith('w:') ? '단어' : id.startsWith('g:') ? '문법' : '표현';
+const category = (id: string) =>
+  id.startsWith('w:') ? '단어'
+    : id.startsWith('g:') ? '문법'
+    : id.startsWith('k:') ? '한자'
+    : id.startsWith('b:') ? '기초'
+    : '표현';
 
 function QuestionText({ question, answered }: { question: QuizQuestion; answered: boolean }) {
   if (question.kind === 'choice') {
@@ -21,13 +28,17 @@ function QuestionText({ question, answered }: { question: QuizQuestion; answered
         </div>
       );
     }
-    return (
-      <div className="quiz-prompt" lang="ja">
-        {question.prompt.word
-          ? <WordRuby word={question.prompt.word} reading={question.prompt.reading} />
-          : <span>{question.prompt.text}</span>}
-      </div>
-    );
+    if (question.prompt.word) {
+      return (
+        <div className={`quiz-prompt${question.itemId.startsWith('k:') ? ' kanji-quiz-glyph' : ''}`} lang="ja">
+          <WordRuby word={question.prompt.word} reading={question.prompt.reading} />
+        </div>
+      );
+    }
+    if (question.prompt.ko) {
+      return <div className="kanji-quiz-ko">{question.prompt.ko}</div>;
+    }
+    return <div className="quiz-prompt" lang="ja"><span>{question.prompt.text}</span></div>;
   }
 
   const start = plain(question.jp).indexOf(question.target);
@@ -45,22 +56,24 @@ function QuestionText({ question, answered }: { question: QuizQuestion; answered
   </>;
 }
 
-export function Quiz({ catalog, marks, onWrong, onGuess }: {
+export function Quiz({ catalog, kanjiEntries, marks, onWrong, onGuess }: {
   catalog: LiteCatalog;
+  kanjiEntries?: KanjiEntry[];
   marks: Marks;
   onWrong: (question: QuizQuestion, selected: number) => void;
   onGuess: (question: QuizQuestion) => void;
 }) {
   const [guessed, setGuessed] = useState<Set<number>>(new Set());
   const [basketOnly, setBasketOnly] = useState(false);
-  const [style, setStyle] = useState<'sentence' | 'balanced'>('sentence');
+  const [style, setStyle] = useState<'sentence' | 'balanced' | 'kanji'>('sentence');
   const cardById = useMemo(
     () => new Map<string, LiteCard>([...catalog.vocab, ...catalog.grammar, ...catalog.phrases].map(card => [card.id, card])),
     [catalog],
   );
-  const build = (only = basketOnly, nextStyle = style) =>
+  const wordsByKanji = useMemo(() => buildWordsByKanji(catalog.vocab), [catalog.vocab]);
+  const build = (only = basketOnly, nextStyle: 'sentence' | 'balanced' = style === 'kanji' ? 'sentence' : style) =>
     buildStudyQuiz(catalog, { basket: marks.basket, exclude: marks.known, basketOnly: only && marks.basket.size > 0, style: nextStyle });
-  const [questions, setQuestions] = useState(() => build());
+  const [questions, setQuestions] = useState(() => build(false, 'sentence'));
   const [answers, setAnswers] = useState<number[]>([]);
   const [index, setIndex] = useState(0);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -70,7 +83,7 @@ export function Quiz({ catalog, marks, onWrong, onGuess }: {
   const score = questions.reduce((total, item, i) => total + Number(item.answer === answers[i]), 0);
   const currentCard = question ? cardById.get(question.itemId) : undefined;
 
-  function restart(only = basketOnly, nextStyle = style) {
+  function restart(only = basketOnly, nextStyle: 'sentence' | 'balanced' = style === 'kanji' ? 'sentence' : style) {
     lastAnswered.current = -1;
     setQuestions(build(only, nextStyle));
     setAnswers([]);
@@ -86,11 +99,29 @@ export function Quiz({ catalog, marks, onWrong, onGuess }: {
     if (choice !== question.answer) onWrong(question, choice);
   }
 
+  if (style === 'kanji') {
+    return (
+      <>
+        <div className="actions mode-picker quiz-scope" aria-label="퀴즈 종류">
+          <button type="button" className="button" aria-pressed={false} onClick={() => { setStyle('sentence'); restart(basketOnly, 'sentence'); }}>표현·예문 중심</button>
+          <button type="button" className="button" aria-pressed={false} onClick={() => { setStyle('balanced'); restart(basketOnly, 'balanced'); }}>단어·문법·표현 균형</button>
+          <button type="button" className="button" aria-pressed={true}>한자 랜덤 퀴즈</button>
+        </div>
+        {kanjiEntries ? (
+          <KanjiQuiz entries={kanjiEntries} wordsByKanji={wordsByKanji} onWrong={onWrong} onGuess={onGuess} />
+        ) : (
+          <p className="empty" role="status">한자 목록 불러오는 중…</p>
+        )}
+      </>
+    );
+  }
+
   return <>
     <div className="section-head"><div><h1 ref={heading} tabIndex={-1}>퀴즈</h1>{question && <p aria-live="polite">{index + 1} / {questions.length}문제</p>}</div><a className="button" href="#review">복습 노트</a></div>
     <div className="actions mode-picker quiz-scope" aria-label="출제 방식">
       <button type="button" className="button" aria-pressed={style === 'sentence'} onClick={() => { setStyle('sentence'); restart(basketOnly, 'sentence'); }}>표현·예문 중심</button>
       <button type="button" className="button" aria-pressed={style === 'balanced'} onClick={() => { setStyle('balanced'); restart(basketOnly, 'balanced'); }}>단어·문법·표현 균형</button>
+      <button type="button" className="button" aria-pressed={false} onClick={() => setStyle('kanji')}>한자 랜덤 퀴즈</button>
       <button type="button" className="button" aria-pressed={!basketOnly} onClick={() => { setBasketOnly(false); restart(false, style); }}>전체에서 섞기</button>
       <button type="button" className="button" aria-pressed={basketOnly} disabled={!marks.basket.size} onClick={() => { setBasketOnly(true); restart(true, style); }}>퀴즈 바구니만 ({marks.basket.size})</button>
       <span className="scene-text">{marks.basket.size ? `바구니 카드를 먼저 냅니다.` : '단어·문법·표현 카드에서 「퀴즈 바구니」를 누르면 먼저 나옵니다.'}{marks.known.size ? ` 외운 카드 ${marks.known.size}장은 무작위 출제에서 뺍니다.` : ''}</span>
@@ -132,9 +163,20 @@ export function Quiz({ catalog, marks, onWrong, onGuess }: {
 
 type MemoResult = 'pass' | MemoReason;
 
-function MemoDrill({ entries, cardById, onRate, onDone }: {
+function KanjiNote({ entry }: { entry: KanjiEntry }) {
+  return (
+    <p className="card-detail">
+      <strong lang="ja">{entry[0]}</strong> {entry[3]}
+      {entry[1].length > 0 && <> · 음독 <span lang="ja">{entry[1].join('·')}</span></>}
+      {entry[2].length > 0 && <> · 훈독 <span lang="ja">{entry[2].join('·')}</span></>}
+    </p>
+  );
+}
+
+function MemoDrill({ entries, cardById, kanjiMap, onRate, onDone }: {
   entries: MemoEntry[];
   cardById: Map<string, LiteCard>;
+  kanjiMap: Map<string, KanjiEntry>;
   onRate: (key: string, result: MemoResult) => void;
   onDone: () => void;
 }) {
@@ -179,6 +221,8 @@ function MemoDrill({ entries, cardById, onRate, onDone }: {
 
   const { entry, question } = current;
   const card = cardById.get(question.itemId);
+  const kanjiChar = kanjiCharFromId(question.itemId);
+  const kanjiEntry = kanjiChar ? kanjiMap.get(kanjiLookup(kanjiChar)) : undefined;
   const correct = selected === question.answer;
   const nextStage = entry.stage >= 3 ? '외운 문제로 넘어갑니다' : `${entry.stage + 1}단계로 올라가 ${memoInterval[(entry.stage + 1) as 2 | 3]}일 뒤에 다시 나옵니다`;
   return <section className="practice-panel" aria-labelledby="memo-question">
@@ -198,6 +242,7 @@ function MemoDrill({ entries, cardById, onRate, onDone }: {
         ? guessed ? '찍은 문제로 표시했습니다. 1단계(내일)로 돌아갑니다.' : `정답입니다. ${nextStage}.`
         : <>오답입니다. 정답은 <strong lang={question.kind === 'cloze' ? 'ja' : 'ko'}>{answerText(question)}</strong>입니다. 1단계(내일)로 돌아갑니다.</>}</p>
       {card && <p className="card-detail">{cardNote(card)}</p>}
+      {kanjiEntry && <KanjiNote entry={kanjiEntry} />}
       <div className="actions">
         {correct && <button type="button" className="button" aria-pressed={guessed} onClick={() => setGuessed(!guessed)}>{guessed ? '찍었음 취소' : '찍었어요'}</button>}
         <button type="button" className="button primary" onClick={next}>{index + 1 === questions.length ? '결과 보기' : '다음 문제'}</button>
@@ -248,6 +293,7 @@ export function ReviewHub({
   entries,
   wrongAnswers,
   cards,
+  kanjiMap,
   schedule,
   onRateMemo,
   onRemoveMemo,
@@ -257,6 +303,7 @@ export function ReviewHub({
   entries: MemoEntry[];
   wrongAnswers: WrongAnswer[];
   cards: LiteCard[];
+  kanjiMap: Map<string, KanjiEntry>;
   schedule: Schedule;
   onRateMemo: (key: string, result: MemoResult) => void;
   onRemoveMemo: (key: string) => void;
@@ -280,7 +327,7 @@ export function ReviewHub({
 
   if (drill) return <>
     <div className="section-head"><div><h1>복습 문제 풀기</h1></div></div>
-    <MemoDrill entries={drill} cardById={cardById} onRate={onRateMemo} onDone={() => setDrill(null)} />
+    <MemoDrill entries={drill} cardById={cardById} kanjiMap={kanjiMap} onRate={onRateMemo} onDone={() => setDrill(null)} />
   </>;
 
   return <>
@@ -321,7 +368,7 @@ export function ReviewHub({
 
     {section === 'memo' ? (
       <>
-        <p className="memo-guide">레슨·퀴즈에서 틀리거나 「찍었어요」·「막혔어요」를 누른 문제가 자동으로 모입니다. 1단계는 하루, 2단계는 일주일, 3단계는 한 달 뒤에 다시 나오며 3단계를 통과하면 외운 것으로 봅니다.</p>
+        <p className="memo-guide">레슨·퀴즈·한자·기초에서 틀리거나 「찍었어요」·「막혔어요」를 누른 문제가 자동으로 모입니다. 1단계는 하루, 2단계는 일주일, 3단계는 한 달 뒤에 다시 나오며 3단계를 통과하면 외운 것으로 봅니다.</p>
         <div className="actions mode-picker" aria-label="단계 고르기">
           <button type="button" className="button" aria-pressed={stage === 0} onClick={() => setStage(0)}>외우는 중 {counts[1] + counts[2] + counts[3]}</button>
           {stages.map(value => <button type="button" key={value} className="button" aria-pressed={stage === value} onClick={() => setStage(value)}>{memoStageLabel[value]} {counts[value]}</button>)}
@@ -329,6 +376,8 @@ export function ReviewHub({
         {!shown.length ? <p className="empty">{entries.length ? '이 단계에는 문제가 없습니다.' : '오늘 학습이나 퀴즈에서 틀리거나 막힌 표현이 여기에 자동으로 모입니다.'}</p> : (
           <div className="wrong-note">{shown.map(entry => {
             const card = cardById.get(entry.question.itemId);
+            const kChar = kanjiCharFromId(entry.question.itemId);
+            const kEntry = kChar ? kanjiMap.get(kanjiLookup(kChar)) : undefined;
             return (
               <article className="practice-panel" key={entry.key}>
                 <div className="scene-text">{category(entry.question.itemId)} · {memoStageLabel[entry.stage]} · {entry.stage === 4 ? `${formatKo(entry.due)} 외움` : `${relativeKo(entry.due)} 복습 (${formatKo(entry.due)})`}
@@ -339,6 +388,7 @@ export function ReviewHub({
                   <summary>정답 · 해설 보기</summary>
                   <p lang={entry.question.kind === 'cloze' ? 'ja' : 'ko'}><strong>{answerText(entry.question)}</strong></p>
                   {card && <p className="card-detail">{cardNote(card)}</p>}
+                  {kEntry && <KanjiNote entry={kEntry} />}
                 </details>
                 <div className="actions">
                   <button type="button" className="button" onClick={() => onRemoveMemo(entry.key)}>노트에서 빼기</button>

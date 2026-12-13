@@ -50,5 +50,6 @@ for (const [category, identify] of Object.entries(studyIds)) {
 
 const out = join(root, 'public', 'lite');
 mkdirSync(out, { recursive: true });
+execFileSync(process.execPath, [join(root, 'scripts', 'validate-kanji.mjs')], { stdio: 'inherit' });
 Object.assign(catalog, read(join(full, 'qa.json')));
 writeFileSync(join(out, 'catalog.json'), JSON.stringify(catalog));

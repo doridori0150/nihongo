@@ -1,5 +1,6 @@
 import type { QuizQuestion } from '../lib/quiz';
 import { memoAdd, memoFail, memoFromWrong, memoPass, type MemoBook, type MemoEntry, type MemoReason } from './memo';
+import type { NotebookBook, StudyNote } from './noteStore';
 import { addWrongAnswer, questionKey, readWrongAnswers, type WrongAnswer } from './wrongAnswers';
 
 export type ReviewCard = { due: string; stage: number };
@@ -15,6 +16,8 @@ export type DeviceProgress = {
   studied?: Record<string, { count: number; lastAt: number }>;
   /** 날짜별(YYYY-MM-DD) 완료한 미니 레슨 수 */
   daily?: Record<string, { lessons: number; at: number }>;
+  /** 필기 암기 노트 (일본어·영어 3섹션 카드 + 애플펜슬 필기) */
+  notes?: NotebookBook;
 };
 export type MarkKind = 'basket' | 'known';
 export type Marks = Record<MarkKind, Set<string>>;
@@ -92,6 +95,48 @@ export function recordLesson(progress: Progress, cardIds: string[], day: string)
   return { ...progress, own: { ...progress.own, studied, daily } };
 }
 
+function setNoteEntry(progress: Progress, id: string, note: StudyNote | null): Progress {
+  const devices = [progress.own, ...Object.values(progress.peers)];
+  const at = Math.max(Date.now(), ...devices.map(device => (device.notes?.[id]?.at ?? 0) + 1));
+  return { ...progress, own: { ...progress.own, notes: { ...progress.own.notes, [id]: { note, at } } } };
+}
+
+export function saveNote(progress: Progress, note: StudyNote): Progress {
+  return setNoteEntry(progress, note.id, { ...note, updatedAt: Date.now() });
+}
+
+export function deleteNote(progress: Progress, id: string): Progress {
+  return setNoteEntry(progress, id, null);
+}
+
+export function rateNote(progress: Progress, id: string, passed: boolean): Progress {
+  const current = studyRecords(progress).notes.find(item => item.id === id);
+  if (!current) return progress;
+  const passCount = passed ? current.passCount + 1 : current.passCount;
+  const failCount = passed ? current.failCount : current.failCount + 1;
+  return setNoteEntry(progress, id, {
+    ...current,
+    passCount,
+    failCount,
+    mastered: passed,
+    updatedAt: Date.now(),
+  });
+}
+
+export function setNoteMastered(progress: Progress, id: string, mastered: boolean): Progress {
+  const current = studyRecords(progress).notes.find(item => item.id === id);
+  if (!current) return progress;
+  return setNoteEntry(progress, id, { ...current, mastered, updatedAt: Date.now() });
+}
+
+export function importNotes(progress: Progress, incoming: StudyNote[]): Progress {
+  let next = progress;
+  for (const note of incoming) {
+    next = setNoteEntry(next, note.id, note);
+  }
+  return next;
+}
+
 export function studyRecords(progress: Progress): {
   schedule: Schedule;
   wrongAnswers: WrongAnswer[];
@@ -99,12 +144,14 @@ export function studyRecords(progress: Progress): {
   marks: Marks;
   studied: StudiedMap;
   daily: DailyMap;
+  notes: StudyNote[];
 } {
   const devices = Object.entries({ ...progress.peers, [progress.device]: progress.own }).sort(([a], [b]) => a.localeCompare(b));
   const reviews = new Map<string, DeviceProgress['review'][string]>();
   const wrong = new Map<string, WrongAnswer>();
   const memo = new Map<string, NonNullable<DeviceProgress['memo']>[string]>();
   const markMap = new Map<string, { on: boolean; at: number }>();
+  const noteMap = new Map<string, NonNullable<DeviceProgress['notes']>[string]>();
   const studied: StudiedMap = {};
   const daily: DailyMap = {};
   for (const [, device] of devices) {
@@ -113,6 +160,9 @@ export function studyRecords(progress: Progress): {
     }
     for (const [key, value] of Object.entries(device.memo ?? {})) {
       if (value.at >= (memo.get(key)?.at ?? -1)) memo.set(key, value);
+    }
+    for (const [id, value] of Object.entries(device.notes ?? {})) {
+      if (value.at >= (noteMap.get(id)?.at ?? -1)) noteMap.set(id, value);
     }
     for (const [id, value] of Object.entries(device.review)) {
       if (value.at >= (reviews.get(id)?.at ?? -1)) reviews.set(id, value);
@@ -131,11 +181,12 @@ export function studyRecords(progress: Progress): {
   }
   const schedule = Object.fromEntries([...reviews].flatMap(([id, entry]) => entry.card ? [[id, entry.card] as const] : []));
   const memoEntries = [...memo.values()].flatMap(({ entry }) => entry ? [entry] : []).sort((a, b) => a.due.localeCompare(b.due) || a.addedAt - b.addedAt);
+  const notes = [...noteMap.values()].flatMap(({ note }) => note ? [note] : []).sort((a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt);
   const marks: Marks = { basket: new Set(), known: new Set() };
   for (const [key, value] of markMap) {
     const split = key.indexOf(':');
     const kind = key.slice(0, split) as MarkKind;
     if (value.on && marks[kind]) marks[kind].add(key.slice(split + 1));
   }
-  return { schedule, wrongAnswers: [...wrong.values()].sort((a, b) => b.lastAt - a.lastAt), memo: memoEntries, marks, studied, daily };
+  return { schedule, wrongAnswers: [...wrong.values()].sort((a, b) => b.lastAt - a.lastAt), memo: memoEntries, marks, studied, daily, notes };
 }
