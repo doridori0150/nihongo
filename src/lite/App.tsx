@@ -21,6 +21,7 @@ import {
   type LiteCatalog,
 } from './lessonBuilder';
 import { Quiz, ReviewHub } from './Quiz';
+import { Shadowing } from './Shadowing';
 import { Today } from './Today';
 import {
   addMemo,
@@ -47,7 +48,7 @@ import {
 import { readToken, syncGist, tokenKey } from './gistSync';
 
 type Category = 'vocab' | 'grammar' | 'phrases';
-type Tab = 'today' | Category | 'kanji' | 'basics' | 'note' | 'quiz' | 'review' | 'talk';
+type Tab = 'today' | Category | 'kanji' | 'basics' | 'shadowing' | 'note' | 'quiz' | 'review' | 'talk';
 
 const tabs: { id: Tab; label: string }[] = [
   { id: 'today', label: '오늘' },
@@ -56,6 +57,7 @@ const tabs: { id: Tab; label: string }[] = [
   { id: 'phrases', label: '표현' },
   { id: 'kanji', label: '한자' },
   { id: 'basics', label: '기초' },
+  { id: 'shadowing', label: '넷플릭스 쉐도잉' },
   { id: 'note', label: '필기' },
   { id: 'quiz', label: '퀴즈' },
   { id: 'review', label: '복습' },
@@ -497,6 +499,8 @@ export function App() {
         />
       ) : tab === 'basics' ? (
         <Basics onWrong={recordWrong} onGuess={recordGuess} />
+      ) : tab === 'shadowing' ? (
+        <Shadowing kanjiMap={kanjiMap} onWrong={recordWrong} onGuess={recordGuess} />
       ) : tab === 'note' ? (
         <Notebook
           notes={notes}
