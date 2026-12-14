@@ -501,7 +501,34 @@ a.button { display: inline-block; text-decoration: none; }
   font-size: .8rem;
   color: var(--muted);
 }
-.shadowing-line-meta .speak { margin-left: auto; }
+.shadowing-line-actions {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.shadowing-custom-badge {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #e5f3ec;
+  color: #1e5b43;
+  font-weight: 700;
+  font-size: .72rem;
+}
+.shadowing-custom-label { color: #1e5b43; }
+.shadowing-sentence-card.is-custom { border-left-color: #2d7a5c; }
+.shadowing-ko-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.shadowing-ko-form input {
+  flex: 1;
+  min-width: 180px;
+  padding: 7px 10px;
+  font-size: .88rem;
+}
 .shadowing-check {
   display: inline-flex;
   align-items: center;

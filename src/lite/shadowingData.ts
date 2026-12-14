@@ -86,7 +86,14 @@ export function loadShadowingEpisodes(): Promise<ShadowingEpisode[]> {
   return inflight;
 }
 
+export interface CustomShadowingSentence extends ShadowingSentence {
+  episodeId: string;
+  lineIdx: number;
+  custom: true;
+}
+
 const doneKey = 'nd.lite.shadowing.done.v1';
+const customSentencesKey = 'nd.lite.shadowing.custom.v1';
 
 export function readShadowedSet(): Set<string> {
   try {
@@ -100,6 +107,32 @@ export function readShadowedSet(): Set<string> {
 export function writeShadowedSet(done: Set<string>): void {
   try {
     localStorage.setItem(doneKey, JSON.stringify([...done]));
+  } catch {
+    /* ignore storage quota errors */
+  }
+}
+
+export function readCustomSentences(): CustomShadowingSentence[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(customSentencesKey) ?? '[]');
+    if (!Array.isArray(raw)) return [];
+    return raw.filter(
+      (x): x is CustomShadowingSentence =>
+        Boolean(x) &&
+        typeof x === 'object' &&
+        typeof x.id === 'string' &&
+        typeof x.episodeId === 'string' &&
+        typeof x.lineIdx === 'number' &&
+        typeof x.ja === 'string',
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function writeCustomSentences(items: CustomShadowingSentence[]): void {
+  try {
+    localStorage.setItem(customSentencesKey, JSON.stringify(items));
   } catch {
     /* ignore storage quota errors */
   }
@@ -127,14 +160,17 @@ export interface ShadowingQuizDetail {
 
 export function buildShadowingQuiz(
   episodes: ShadowingEpisode[],
-  options: { episodeId: string; mode: ShadowingQuizMode; size?: number },
+  options: { episodeId: string; mode: ShadowingQuizMode; size?: number; customSentences?: CustomShadowingSentence[] },
 ): { questions: QuizQuestion[]; details: Map<string, ShadowingQuizDetail> } {
-  const { episodeId, mode, size = 10 } = options;
+  const { episodeId, mode, size = 10, customSentences = [] } = options;
   const scoped = episodeId === 'all' ? episodes : episodes.filter(ep => ep.id === episodeId);
+  const usableCustomAll = customSentences.filter(s => s.ko.trim().length > 0);
+  const usableCustomScoped =
+    episodeId === 'all' ? usableCustomAll : usableCustomAll.filter(s => s.episodeId === episodeId);
   const allWords = episodes.flatMap(ep => ep.words);
-  const allSentences = episodes.flatMap(ep => ep.sentences);
+  const allSentences = [...episodes.flatMap(ep => ep.sentences), ...usableCustomAll];
   const scopedWords = scoped.flatMap(ep => ep.words);
-  const scopedSentences = scoped.flatMap(ep => ep.sentences);
+  const scopedSentences = [...scoped.flatMap(ep => ep.sentences), ...usableCustomScoped];
 
   const details = new Map<string, ShadowingQuizDetail>();
   const questions: QuizQuestion[] = [];

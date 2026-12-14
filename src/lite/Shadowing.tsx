@@ -5,10 +5,14 @@ import { kanjiHintsForWord, type KanjiEntry } from './kanjiData';
 import {
   buildShadowingQuiz,
   loadShadowingEpisodes,
+  readCustomSentences,
   readShadowedSet,
   shadowingQuizModes,
+  writeCustomSentences,
   writeShadowedSet,
+  type CustomShadowingSentence,
   type ShadowingEpisode,
+  type ShadowingLine,
   type ShadowingQuizDetail,
   type ShadowingQuizMode,
   type ShadowingSentence,
@@ -27,11 +31,15 @@ const SCRIPT_PAGE_SIZE = 80;
 function ShadowingScriptView({
   episode,
   shadowed,
+  customByLineIdx,
   onToggleDone,
+  onToggleCustom,
 }: {
   episode: ShadowingEpisode;
   shadowed: Set<string>;
+  customByLineIdx: Map<number, CustomShadowingSentence>;
   onToggleDone: (lineKey: string) => void;
+  onToggleCustom: (line: ShadowingLine) => void;
 }) {
   const [query, setQuery] = useState('');
   const [hideHira, setHideHira] = useState(false);
@@ -43,14 +51,16 @@ function ShadowingScriptView({
   const filtered = useMemo(
     () =>
       episode.lines.filter(line => {
+        const custom = customByLineIdx.get(line.idx);
+        const isImportant = Boolean(line.isKey || custom);
         if (hideSfx && line.sfx) return false;
-        if (keyOnly && !line.isKey) return false;
+        if (keyOnly && !isImportant) return false;
         if (!search) return true;
-        return [line.ts, line.speaker, line.ja, line.hira, line.ko ?? ''].some(text =>
+        return [line.ts, line.speaker, line.ja, line.hira, custom?.ko ?? line.ko ?? ''].some(text =>
           text.normalize('NFKC').toLowerCase().includes(search),
         );
       }),
-    [episode.lines, hideSfx, keyOnly, search],
+    [episode.lines, customByLineIdx, hideSfx, keyOnly, search],
   );
 
   const doneCount = useMemo(
@@ -66,24 +76,44 @@ function ShadowingScriptView({
           <button type="button" className="button" aria-pressed={hideHira} onClick={() => setHideHira(!hideHira)}>
             {hideHira ? '읽기 보이기' : '읽기 가리기'}
           </button>
-          <button type="button" className="button" aria-pressed={keyOnly} onClick={() => { setKeyOnly(!keyOnly); setLimit(SCRIPT_PAGE_SIZE); }}>
+          <button
+            type="button"
+            className="button"
+            aria-pressed={keyOnly}
+            onClick={() => {
+              setKeyOnly(!keyOnly);
+              setLimit(SCRIPT_PAGE_SIZE);
+            }}
+          >
             중요 대사만
           </button>
-          <button type="button" className="button" aria-pressed={hideSfx} onClick={() => { setHideSfx(!hideSfx); setLimit(SCRIPT_PAGE_SIZE); }}>
+          <button
+            type="button"
+            className="button"
+            aria-pressed={hideSfx}
+            onClick={() => {
+              setHideSfx(!hideSfx);
+              setLimit(SCRIPT_PAGE_SIZE);
+            }}
+          >
             {hideSfx ? '효과음 숨김' : '효과음 포함'}
           </button>
         </div>
         <input
           type="search"
           value={query}
-          onChange={event => { setQuery(event.target.value); setLimit(SCRIPT_PAGE_SIZE); }}
+          onChange={event => {
+            setQuery(event.target.value);
+            setLimit(SCRIPT_PAGE_SIZE);
+          }}
           aria-label="대사 검색"
           placeholder="대사 · 화자 · 뜻 · 시간 검색"
         />
       </div>
 
       <p className="memo-guide">
-        총 {filtered.length}줄 표시 중 · 쉐도잉 체크 {doneCount} / {totalDialogue}줄 (재생 시간 {episode.duration})
+        총 {filtered.length}줄 표시 중 · 쉐도잉 체크 {doneCount} / {totalDialogue}줄
+        {customByLineIdx.size > 0 && ` · 내가 담은 중요 문장 ${customByLineIdx.size}개`} (재생 시간 {episode.duration})
       </p>
 
       {filtered.length === 0 ? (
@@ -93,10 +123,13 @@ function ShadowingScriptView({
           {filtered.slice(0, limit).map(line => {
             const lineKey = `${episode.id}:${line.idx}`;
             const isDone = shadowed.has(lineKey);
+            const custom = customByLineIdx.get(line.idx);
+            const isImportant = Boolean(line.isKey || custom);
+            const displayKo = custom?.ko || line.ko;
             return (
               <li
                 key={line.idx}
-                className={`shadowing-line${line.isKey ? ' is-key' : ''}${isDone ? ' is-done' : ''}${line.sfx ? ' is-sfx' : ''}`}
+                className={`shadowing-line${isImportant ? ' is-key' : ''}${isDone ? ' is-done' : ''}${line.sfx ? ' is-sfx' : ''}`}
               >
                 <div className="shadowing-line-meta">
                   <label className="shadowing-check">
@@ -110,12 +143,25 @@ function ShadowingScriptView({
                   </label>
                   {line.speaker && <span className="shadowing-speaker">{line.speaker}</span>}
                   {line.isKey && <span className="shadowing-key-badge">중요</span>}
-                  {!line.sfx && <Speak text={line.hira || line.ja} small />}
+                  {custom && <span className="shadowing-custom-badge">내 중요</span>}
+                  <div className="shadowing-line-actions">
+                    {!line.sfx && !line.isKey && (
+                      <button
+                        type="button"
+                        className="save"
+                        aria-pressed={Boolean(custom)}
+                        onClick={() => onToggleCustom(line)}
+                      >
+                        {custom ? '★ 중요 문장 담음' : '+ 중요 문장'}
+                      </button>
+                    )}
+                    {!line.sfx && <Speak text={line.hira || line.ja} small />}
+                  </div>
                 </div>
                 <div className="shadowing-line-body">
                   <div className="shadowing-ja" lang="ja">{line.ja}</div>
                   {!hideHira && line.hira && <div className="shadowing-hira" lang="ja">{line.hira}</div>}
-                  {line.ko && <div className="shadowing-ko">{line.ko}</div>}
+                  {displayKo && <div className="shadowing-ko">{displayKo}</div>}
                 </div>
               </li>
             );
@@ -136,14 +182,38 @@ function ShadowingScriptView({
   );
 }
 
-function ShadowingSentencesView({ episode }: { episode: ShadowingEpisode }) {
+function ShadowingSentencesView({
+  episode,
+  customSentences,
+  onUpdateCustomKo,
+  onRemoveCustom,
+}: {
+  episode: ShadowingEpisode;
+  customSentences: CustomShadowingSentence[];
+  onUpdateCustomKo: (id: string, ko: string) => void;
+  onRemoveCustom: (id: string) => void;
+}) {
   const [query, setQuery] = useState('');
   const [hideMeaning, setHideMeaning] = useState(false);
   const [hideHira, setHideHira] = useState(false);
   const [koFirst, setKoFirst] = useState(false);
   const [peeked, setPeeked] = useState<Set<string>>(() => new Set());
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [koDraft, setKoDraft] = useState('');
 
   const search = query.trim().normalize('NFKC').toLowerCase();
+
+  const filteredCustom = useMemo(
+    () =>
+      customSentences.filter(s => {
+        if (!search) return true;
+        return [s.scene, s.speaker, s.ja, s.hira, s.ko, s.ts].some(t =>
+          t.normalize('NFKC').toLowerCase().includes(search),
+        );
+      }),
+    [customSentences, search],
+  );
+
   const filtered = useMemo(
     () =>
       episode.sentences.filter(s => {
@@ -172,6 +242,17 @@ function ShadowingSentencesView({ episode }: { episode: ShadowingEpisode }) {
       else next.add(id);
       return next;
     });
+  }
+
+  function startEdit(item: CustomShadowingSentence) {
+    setEditingId(item.id);
+    setKoDraft(item.ko);
+  }
+
+  function commitEdit(id: string) {
+    onUpdateCustomKo(id, koDraft.trim());
+    setEditingId(null);
+    setKoDraft('');
   }
 
   return (
@@ -213,7 +294,99 @@ function ShadowingSentencesView({ episode }: { episode: ShadowingEpisode }) {
         />
       </div>
 
-      {grouped.length === 0 ? (
+      {filteredCustom.length > 0 && (
+        <section className="batch">
+          <div className="batch-title">
+            <h2>내가 담은 중요 문장 <span>{filteredCustom.length}문장</span></h2>
+          </div>
+          <div className="cards shadowing-sentence-cards">
+            {filteredCustom.map(s => {
+              const isPeeked = peeked.has(s.id);
+              const isEditing = editingId === s.id;
+              return (
+                <article key={s.id} className="study-card shadowing-sentence-card is-custom">
+                  <div className="card-meta">
+                    <span>
+                      {s.ts}
+                      {s.speaker ? ` · ${s.speaker}` : ''} · <strong className="shadowing-custom-label">내 중요</strong>
+                    </span>
+                    <div className="shadowing-line-actions">
+                      <button
+                        type="button"
+                        className="save"
+                        onClick={() => onRemoveCustom(s.id)}
+                        aria-label="중요 문장에서 제외"
+                      >
+                        제외
+                      </button>
+                      <Speak text={s.hira || s.ja} small />
+                    </div>
+                  </div>
+                  {koFirst && s.ko ? (
+                    <>
+                      <p className="meaning ko-first-title">{s.ko}</p>
+                      {isPeeked ? (
+                        <div className="ko-first-reveal" onClick={() => togglePeek(s.id)}>
+                          <h3 lang="ja" className="card-title shadowing-sent-ja">{s.ja}</h3>
+                          {!hideHira && s.hira && <p className="shadowing-hira" lang="ja">{s.hira}</p>}
+                        </div>
+                      ) : (
+                        <button type="button" className="masked-text" onClick={() => togglePeek(s.id)}>
+                          일본어로 말해 본 뒤 눌러서 확인
+                        </button>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      <h3 lang="ja" className="card-title shadowing-sent-ja">{s.ja}</h3>
+                      {!hideHira && s.hira && <p className="shadowing-hira" lang="ja">{s.hira}</p>}
+                      {s.ko ? (
+                        hideMeaning && !isPeeked ? (
+                          <button type="button" className="masked-text" onClick={() => togglePeek(s.id)}>
+                            뜻 눌러서 확인
+                          </button>
+                        ) : (
+                          <p className="meaning" onClick={hideMeaning ? () => togglePeek(s.id) : undefined}>
+                            {s.ko}
+                          </p>
+                        )
+                      ) : null}
+                    </>
+                  )}
+
+                  {isEditing ? (
+                    <form
+                      className="shadowing-ko-form"
+                      onSubmit={event => {
+                        event.preventDefault();
+                        commitEdit(s.id);
+                      }}
+                    >
+                      <input
+                        type="text"
+                        value={koDraft}
+                        onChange={event => setKoDraft(event.target.value)}
+                        placeholder="한국어 뜻 또는 뉘앙스 메모 (입력하면 퀴즈에도 출제)"
+                        autoFocus
+                      />
+                      <button type="submit" className="save">저장</button>
+                      <button type="button" className="save" onClick={() => setEditingId(null)}>취소</button>
+                    </form>
+                  ) : (
+                    <div className="card-marks">
+                      <button type="button" className="save" onClick={() => startEdit(s)}>
+                        {s.ko ? '뜻·메모 수정' : '+ 뜻·메모 적기'}
+                      </button>
+                    </div>
+                  )}
+                </article>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {grouped.length === 0 && filteredCustom.length === 0 ? (
         <div className="empty" role="status">검색 결과가 없습니다.</div>
       ) : (
         grouped.map(([scene, items]) => (
@@ -436,18 +609,20 @@ function ShadowingWordsView({
 function ShadowingQuizView({
   episodes,
   activeEpisodeId,
+  customSentences,
   onWrong,
   onGuess,
 }: {
   episodes: ShadowingEpisode[];
   activeEpisodeId: string;
+  customSentences: CustomShadowingSentence[];
   onWrong: (question: QuizQuestion, selected: number) => void;
   onGuess: (question: QuizQuestion) => void;
 }) {
   const [scope, setScope] = useState<string>(activeEpisodeId);
   const [mode, setMode] = useState<ShadowingQuizMode>('mix');
   const [quizData, setQuizData] = useState<{ questions: QuizQuestion[]; details: Map<string, ShadowingQuizDetail> }>(
-    () => buildShadowingQuiz(episodes, { episodeId: activeEpisodeId, mode: 'mix' }),
+    () => buildShadowingQuiz(episodes, { episodeId: activeEpisodeId, mode: 'mix', customSentences }),
   );
   const [answers, setAnswers] = useState<number[]>([]);
   const [guessed, setGuessed] = useState<Set<number>>(() => new Set());
@@ -459,7 +634,7 @@ function ShadowingQuizView({
     lastAnswered.current = -1;
     setScope(nextScope);
     setMode(nextMode);
-    setQuizData(buildShadowingQuiz(episodes, { episodeId: nextScope, mode: nextMode }));
+    setQuizData(buildShadowingQuiz(episodes, { episodeId: nextScope, mode: nextMode, customSentences }));
     setAnswers([]);
     setGuessed(new Set());
     setIndex(0);
@@ -657,6 +832,7 @@ export function Shadowing({
   const [episodeId, setEpisodeId] = useState('');
   const [subTab, setSubTab] = useState<ShadowingSubTab>('script');
   const [shadowed, setShadowed] = useState<Set<string>>(readShadowedSet);
+  const [customSentences, setCustomSentences] = useState<CustomShadowingSentence[]>(readCustomSentences);
 
   useEffect(() => {
     let alive = true;
@@ -674,6 +850,23 @@ export function Shadowing({
     };
   }, []);
 
+  const activeEpisode = episodes ? (episodes.find(ep => ep.id === episodeId) ?? episodes[0]) : undefined;
+
+  const customForEpisode = useMemo(
+    () =>
+      activeEpisode
+        ? customSentences
+            .filter(s => s.episodeId === activeEpisode.id)
+            .sort((a, b) => a.lineIdx - b.lineIdx)
+        : [],
+    [activeEpisode, customSentences],
+  );
+
+  const customByLineIdx = useMemo(
+    () => new Map(customForEpisode.map(s => [s.lineIdx, s])),
+    [customForEpisode],
+  );
+
   function toggleLineDone(lineKey: string) {
     setShadowed(current => {
       const next = new Set(current);
@@ -684,14 +877,55 @@ export function Shadowing({
     });
   }
 
+  function toggleCustomSentence(line: ShadowingLine) {
+    if (!activeEpisode) return;
+    const id = `sh:${activeEpisode.id}:c${line.idx}`;
+    setCustomSentences(current => {
+      const exists = current.some(s => s.id === id);
+      const next = exists
+        ? current.filter(s => s.id !== id)
+        : [
+            ...current,
+            {
+              id,
+              episodeId: activeEpisode.id,
+              lineIdx: line.idx,
+              ts: line.ts,
+              scene: '내가 담은 중요 문장',
+              speaker: line.speaker,
+              ja: line.ja,
+              hira: line.hira,
+              ko: line.ko ?? '',
+              custom: true as const,
+            },
+          ];
+      writeCustomSentences(next);
+      return next;
+    });
+  }
+
+  function updateCustomKo(id: string, ko: string) {
+    setCustomSentences(current => {
+      const next = current.map(s => (s.id === id ? { ...s, ko } : s));
+      writeCustomSentences(next);
+      return next;
+    });
+  }
+
+  function removeCustomSentence(id: string) {
+    setCustomSentences(current => {
+      const next = current.filter(s => s.id !== id);
+      writeCustomSentences(next);
+      return next;
+    });
+  }
+
   if (error) {
     return <div className="empty" role="alert">쉐도잉 자료를 불러오지 못했습니다. ({error})</div>;
   }
-  if (!episodes) {
+  if (!episodes || !activeEpisode) {
     return <p className="empty" role="status">넷플릭스 쉐도잉 자료 불러오는 중…</p>;
   }
-
-  const activeEpisode = episodes.find(ep => ep.id === episodeId) ?? episodes[0];
 
   return (
     <>
@@ -732,16 +966,29 @@ export function Shadowing({
           >
             {item.label}
             {item.id === 'script' && ` (${activeEpisode.lines.filter(l => !l.sfx).length})`}
-            {item.id === 'sentences' && ` (${activeEpisode.sentences.length})`}
+            {item.id === 'sentences' && ` (${activeEpisode.sentences.length + customForEpisode.length})`}
             {item.id === 'words' && ` (${activeEpisode.words.length})`}
           </button>
         ))}
       </div>
 
       {subTab === 'script' ? (
-        <ShadowingScriptView key={activeEpisode.id} episode={activeEpisode} shadowed={shadowed} onToggleDone={toggleLineDone} />
+        <ShadowingScriptView
+          key={activeEpisode.id}
+          episode={activeEpisode}
+          shadowed={shadowed}
+          customByLineIdx={customByLineIdx}
+          onToggleDone={toggleLineDone}
+          onToggleCustom={toggleCustomSentence}
+        />
       ) : subTab === 'sentences' ? (
-        <ShadowingSentencesView key={activeEpisode.id} episode={activeEpisode} />
+        <ShadowingSentencesView
+          key={activeEpisode.id}
+          episode={activeEpisode}
+          customSentences={customForEpisode}
+          onUpdateCustomKo={updateCustomKo}
+          onRemoveCustom={removeCustomSentence}
+        />
       ) : subTab === 'words' ? (
         <ShadowingWordsView key={activeEpisode.id} episode={activeEpisode} kanjiMap={kanjiMap} />
       ) : (
@@ -749,6 +996,7 @@ export function Shadowing({
           key={activeEpisode.id}
           episodes={episodes}
           activeEpisodeId={activeEpisode.id}
+          customSentences={customSentences}
           onWrong={onWrong}
           onGuess={onGuess}
         />
